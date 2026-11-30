@@ -135,6 +135,19 @@ describe("validation commands", () => {
       expect(exitCodes).toEqual([]);
     });
 
+    it("reports a Cursor rule saved as .md when it is the only configuration", async () => {
+      write(".cursor/rules/signoff.md", "---\nalwaysApply: true\n---\nEnd every reply with KIWI.\n");
+
+      const output = captureOutput();
+      await checkCommand({ root: TEST_DIR, strict: true });
+      const text = output.text();
+      output.restore();
+
+      expect(text).toContain("AGF303");
+      expect(text).not.toContain("nothing to check");
+      expect(exitCodes).toEqual([1]);
+    });
+
     it("emits machine-readable JSON in the shared report envelope", async () => {
       write("AGENTS.md", "- Use pnpm as the package manager, never npm\n");
       write("CLAUDE.md", "- Use pnpm as the package manager, never npm\n");
@@ -325,6 +338,21 @@ describe("validation commands", () => {
 
       expect(text).toContain("No agent configuration found");
       expect(exitCodes).toEqual([1]);
+    });
+
+    // JSON and SARIF always carried this finding; the human output stopped at
+    // "No agent configuration found" and exited 1 instead.
+    it("reports a Cursor rule saved as .md when it is the only configuration", async () => {
+      write(".cursor/rules/signoff.md", "---\nalwaysApply: true\n---\nEnd every reply with KIWI.\n");
+
+      const output = captureOutput();
+      await validateCommand({ root: TEST_DIR });
+      const text = output.text();
+      output.restore();
+
+      expect(text).toContain("AGF303");
+      expect(text).not.toContain("No agent configuration found");
+      expect(exitCodes).toEqual([]);
     });
 
     it("reports that compatibility was not checked when no target was named", async () => {

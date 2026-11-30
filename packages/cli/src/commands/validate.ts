@@ -204,7 +204,10 @@ export async function validateCommand(options: ValidateOptions = {}): Promise<vo
     return;
   }
 
-  if (!result.discovery.configuration.sources.length) {
+  // Findings with no sources happen: a Cursor rule saved as `.md` is never
+  // loaded, so it is not a source, but AGF303 reports it. JSON and SARIF always
+  // carried that finding; the human output now does too.
+  if (!result.discovery.configuration.sources.length && !result.diagnostics.length) {
     logger.error("No agent configuration found.");
     console.log();
     logger.info("agentfile looks for ai/contract.yaml, AGENTS.md, CLAUDE.md, .claude/,");
