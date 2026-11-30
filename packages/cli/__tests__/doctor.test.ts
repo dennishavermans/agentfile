@@ -70,6 +70,24 @@ describe("doctor command", () => {
     expect(exitCodes).toEqual([]);
   });
 
+  // The only configuration here is a rule Cursor never loads, so there are no
+  // sources, and doctor used to stop at "No agent configuration found" and hide
+  // the AGF303 that explains why.
+  it("reports a Cursor rule saved as .md when it is the only configuration", async () => {
+    write(".cursor/rules/signoff.md", "---\nalwaysApply: true\n---\nEnd every reply with KIWI.\n");
+
+    const output = captureOutput();
+    await doctorCommand({ root: TEST_DIR });
+    const text = output.text();
+    output.restore();
+
+    expect(text).toContain("AGF303");
+    expect(text).toContain(".cursor/rules/signoff.mdc");
+    expect(text).not.toContain("No agent configuration found");
+    expect(text).not.toContain("No problems found");
+    expect(exitCodes).toEqual([]);
+  });
+
   it("reports the configuration it finds, grouped by platform", async () => {
     write("AGENTS.md", "# Team\n\n- Use pnpm as the package manager\n");
     write(".github/copilot-instructions.md", "# Copilot\n\nPrefer small functions everywhere.\n");

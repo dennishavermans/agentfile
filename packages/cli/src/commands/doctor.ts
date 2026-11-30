@@ -46,8 +46,18 @@ function formatCount(count: number, singular: string, plural = `${singular}s`): 
   return `${count} ${count === 1 ? singular : plural}`;
 }
 
-function reportInventory(result: DiscoveryResult, verbose: boolean): void {
+function reportInventory(result: DiscoveryResult, verbose: boolean, hasFindings: boolean): void {
   const { sources } = result.configuration;
+
+  // A file can look like configuration without being any: a Cursor rule saved
+  // as `.md` is never loaded, so it is not a source, yet AGF303 reports it.
+  // Saying "No agent configuration found" and stopping there hid that finding
+  // in exactly the repository it was written for.
+  if (!sources.length && hasFindings) {
+    logger.warn("No configuration that an agent loads, but something here looks like it.");
+    console.log();
+    return;
+  }
 
   if (!sources.length) {
     logger.warn("No agent configuration found.");
@@ -246,9 +256,9 @@ export async function doctorCommand(options: DoctorOptions = {}): Promise<void> 
   );
   console.log();
 
-  reportInventory(result, options.verbose ?? false);
+  reportInventory(result, options.verbose ?? false, diagnostics.length > 0);
 
-  if (!result.configuration.sources.length) {
+  if (!result.configuration.sources.length && !diagnostics.length) {
     return;
   }
 

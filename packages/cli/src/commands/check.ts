@@ -87,7 +87,9 @@ export async function checkCommand(options: CheckOptions = {}): Promise<void> {
     directoriesSkipped: result.discovery.scan.ignored.length,
   });
 
-  if (!result.discovery.configuration.sources.length) {
+  // A Cursor rule saved as `.md` is not a source, because Cursor never loads
+  // it, but AGF303 reports it. Only an empty result means nothing to check.
+  if (!result.discovery.configuration.sources.length && !result.diagnostics.length) {
     logger.warn("No agent configuration found, so there was nothing to check.");
     console.log();
     logger.info("Run `agentfile doctor` to see what agentfile looks for.");

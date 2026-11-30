@@ -7,6 +7,21 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- In a repository whose only agent configuration is a Cursor rule saved as
+  `.md`, the human output of `doctor`, `check` and `validate` said "No agent
+  configuration found" and stopped, hiding the AGF303 that 2.9.0 added for
+  exactly that file. `validate` also exited 1 there. Such a rule is not a
+  source, because Cursor never loads it, and the three commands treated "no
+  sources" as "nothing to report". They now print findings whenever there are
+  any, so the human output matches `--format json` and `--format sarif`, which
+  always carried the finding. Measured against the published 2.9.0 before
+  fixing. A repository with nothing at all still reports "No agent
+  configuration found", and `validate` still exits 1 there.
+
 ## [2.9.0] — 2026-11-23
 
 A Cursor rule saved under the wrong extension looks configured and does
