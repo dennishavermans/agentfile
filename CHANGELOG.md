@@ -7,6 +7,53 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+`agentfile sync` reads paths from the repository it runs on, and it trusted
+them. A repository written by someone else could make it write a file anywhere
+the user can, or copy any readable file into the generated output. This release
+keeps every such path inside the project, and retires the local dashboard.
+
+### Security
+
+- Paths taken from repository content are now kept inside the project root.
+  Before, each of these was joined onto the root unchecked:
+  - an agent's `output` in `ai/agents/<name>/config.yaml`, which `sync` wrote
+    to wherever it pointed, `../../.bashrc` included, after reading the file
+    already there for its preserved zones;
+  - an artifact's `content_file` in `ai/contract.yaml`, which was read from
+    anywhere on disk and copied into the generated file, in a `--dry-run` too;
+  - an artifact's or skill's `name`, which becomes a file name under an
+    `output_pattern` or `.cursor/rules/skills/`. A Cursor skill file must now
+    also stay inside `.cursor/rules/skills/`;
+  - an artifact's `template`, now loaded only from its agent's folder, as the
+    schema always documented;
+  - paths in a committed `.agentfile-manifest.json`, which `clean` deletes and
+    `diff` reads, and in `.agentfile-backup/`, which `rollback` writes. Entries
+    leading outside are dropped, and a symbolic link in a backup folder is no
+    longer restored.
+
+  A path is resolved against the root and compared with `path.relative`, then
+  checked again after following symbolic links, so a folder in the repository
+  that links outside it is refused as well; a link whose target does not exist
+  is refused because it cannot be checked. This is the pattern of OWASP's Path
+  Traversal Prevention Cheat Sheet, with the canonicalisation CWE-22 recommends.
+  A refused path fails its own entry with an error that names it, the rest of
+  the sync continues, and the command exits 1. Measured against 2.9.1, which
+  wrote the file outside the project and exited 0. The check also guards the
+  write in `compile`, whose paths are fixed today.
+
+### Removed
+
+- `agentfile ui`, the local dashboard. It served the legacy `ai/contract.yaml`
+  workflow, listened on every network interface, and accepted requests
+  whatever their `Host` or `Origin`, so a web page open in the same browser
+  could rewrite the contract while it ran. It is retired rather than fixed.
+  The command remains, hidden, and exits 2 with that reason. `@agentfile/ui`
+  is no longer an optional peer dependency of the CLI; uninstall it if you
+  installed it. This removes a command in a patch release, against the promise
+  in [stability.md](docs/stability.md), which now records the exception.
+
 ## [2.9.1] — 2026-11-30
 
 ### Fixed

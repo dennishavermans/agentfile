@@ -21,6 +21,7 @@ import { ruleCommand } from "./commands/rule.js";
 import { syncCommand } from "./commands/sync.js";
 import { validateCommand } from "./commands/validate.js";
 import { watchCommand } from "./commands/watch.js";
+import { usageError } from "./report.js";
 import { VERSION } from "./version.js";
 
 const program = new Command();
@@ -306,25 +307,26 @@ program
   .description("Legacy: watch ai/ for changes and sync automatically")
   .action(watchCommand);
 
+/**
+ * `agentfile ui` is retired. The dashboard served the legacy ai/contract.yaml
+ * workflow, listened on every network interface, and accepted requests whatever
+ * their Host or Origin, so a web page could rewrite the contract while it ran.
+ * The command stays, hidden, so a script or habit that still calls it gets the
+ * reason and an exit 2 rather than "unknown command". Options are accepted and
+ * ignored for the same reason: `ui --port 4311` must reach the message too.
+ */
 program
-  .command("ui")
-  .helpGroup(LEGACY)
-  .description("Legacy: start the local dashboard for ai/contract.yaml")
-  .option("--dev", "Run UI in development mode")
-  .option("--port <port>", "Port for the local dashboard", "4311")
-  .option("--root <path>", "Project folder to inspect instead of the current working directory", rootDirectory)
-  .action(async (options: { dev?: boolean; port: string; root?: string }) => {
-    // Imported here rather than at the top of the file: the dashboard pulls in
-    // an HTTP server and its dependencies, which is roughly half the startup
-    // cost of the whole CLI. `check` runs in a pre-commit hook and must not pay
-    // for a command it never calls.
-    const { uiCommand } = await import("./commands/ui.js");
-    await uiCommand({
-      dev: options.dev,
-      port: Number(options.port),
-      root: options.root,
-    });
-  });
+  .command("ui", { hidden: true })
+  .allowUnknownOption()
+  .allowExcessArguments()
+  .action(() =>
+    usageError(
+      "`agentfile ui` has been retired.",
+      "The dashboard served the legacy ai/contract.yaml workflow, listened on every network",
+      "interface and did not check where requests came from. If @agentfile/ui is installed,",
+      "uninstall it. The other commands are unaffected; `agentfile doctor` is the place to start.",
+    ),
+  );
 
 program.addHelpText(
   "after",

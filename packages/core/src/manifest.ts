@@ -10,6 +10,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
+import { resolveInsideRoot, staysInsideRoot } from "./fs/contain.js";
 import { normalizePath } from "./paths/index.js";
 
 // ─── Types ─────────────────────────────────────────────────────────────────
@@ -107,11 +108,22 @@ export function addMarker(filePath: string, content: string): string {
 export function readManifest(root: string): Manifest | null {
   const manifestPath = join(root, MANIFEST_FILE);
   if (!existsSync(manifestPath)) return null;
+  let manifest: Manifest;
   try {
-    return JSON.parse(readFileSync(manifestPath, "utf-8"));
+    manifest = JSON.parse(readFileSync(manifestPath, "utf-8"));
   } catch {
     return null;
   }
+  // The manifest is committed with the repository, so its paths are repository
+  // content: `clean` deletes them, `diff` reads them, `compile` treats them as
+  // owned. agentfile never writes outside the project root, so an entry that
+  // leads there was not written by agentfile, and is dropped.
+  if (manifest && Array.isArray(manifest.files)) {
+    manifest.files = manifest.files.filter(
+      (entry) => typeof entry?.path === "string" && staysInsideRoot(root, entry.path),
+    );
+  }
+  return manifest;
 }
 
 export function writeManifest(root: string, manifest: Manifest): void {
@@ -224,6 +236,7 @@ export interface BackupEntry {
 export function captureBackup(root: string, paths: string[]): BackupEntry[] {
   const entries: BackupEntry[] = [];
   for (const p of paths) {
+    if (!staysInsideRoot(root, p)) continue;
     const absPath = join(root, p);
     if (existsSync(absPath)) {
       entries.push({ path: p, content: readFileSync(absPath, "utf-8") });
@@ -238,7 +251,7 @@ export function captureBackup(root: string, paths: string[]): BackupEntry[] {
 export function writeBackup(root: string, entries: BackupEntry[], tag: string): string {
   const backupRoot = join(root, BACKUP_DIR, tag);
   for (const entry of entries) {
-    const dest = join(backupRoot, entry.path);
+    const dest = resolveInsideRoot(backupRoot, entry.path);
     const dir = dirname(dest);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     writeFileSync(dest, entry.content, "utf-8");
@@ -259,7 +272,9 @@ export function readBackup(root: string, tag: string): BackupEntry[] {
       const full = join(dir, dirent.name);
       if (dirent.isDirectory()) {
         walk(full);
-      } else {
+      } else if (dirent.isFile()) {
+        // Regular files only: a symbolic link in a backup folder would restore
+        // whatever it points at, wherever that is, into the project.
         // Normalised, like every other path agentfile reports: a backup written
         // on Windows and read anywhere else must describe the same file.
         const relPath = normalizePath(relative(backupRoot, full));
@@ -278,7 +293,8 @@ export function readBackup(root: string, tag: string): BackupEntry[] {
 export function restoreBackup(root: string, entries: BackupEntry[]): string[] {
   const restored: string[] = [];
   for (const entry of entries) {
-    const dest = join(root, entry.path);
+    // A backup folder can arrive with a clone like anything else in the tree.
+    const dest = resolveInsideRoot(root, entry.path);
     const dir = dirname(dest);
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     writeFileSync(dest, entry.content, "utf-8");

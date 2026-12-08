@@ -56,7 +56,7 @@ report will not be ignored.
 
 - Any command other than `eval` executing content found in a repository
 - `eval` escaping its sandbox, or touching the working tree
-- A crafted configuration file causing agentfile to write outside the project root
+- A crafted configuration file causing agentfile to read or write outside the project root
 - A credential, token or file content being sent anywhere
 - A crafted repository causing an unbounded hang or memory exhaustion
 
@@ -71,9 +71,11 @@ report will not be ignored.
 
 ## Supported versions
 
-While v2 is in beta, fixes go to the latest release only.
+Fixes go to the latest release only.
 
 | Version | Supported |
 | --- | --- |
-| 2.0.0-beta.x | Yes |
-| 0.4.x and earlier | No |
+| Latest 2.x | Yes |
+| Earlier 2.x | No — upgrade to the latest 2.x |
+| 2.0.0-beta.x and earlier | No |
+| `@agentfile/ui` (any version) | No — retired in 2.9.2, uninstall it |

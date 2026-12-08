@@ -60,18 +60,17 @@ which made "the build failed" ambiguous between a bad argument and a real
 finding. If your CI checks for a specific exit code, see
 [stability.md](stability.md) for the full contract.
 
-### The dashboard is an optional peer dependency
+### The dashboard is retired
 
-`agentfile ui` now needs `@agentfile/ui` installed alongside the CLI:
+`agentfile ui` and `@agentfile/ui` were retired in 2.9.2. The dashboard served
+the v1 contract workflow, listened on every network interface, and did not check
+where a request came from, so a web page open in the same browser could rewrite
+the contract while it ran. The command now prints that reason and exits 2.
+Uninstall `@agentfile/ui` if you installed it.
 
-```bash
-npm install --save-dev @agentfile/ui
-```
-
-It ships an HTTP server and a built front end, which is a lot to install on
-every machine that only runs `agentfile check` in a pre-commit hook. Every other
-command works without it, and the CLI tells you exactly this if you run `ui`
-without it. Same arrangement as `vitest --ui`.
+What it showed is available from the CLI: `agentfile doctor` for what a
+repository configures and what is wrong with it, `agentfile sync --dry-run` to
+preview generated files, and `agentfile diff` for drift.
 
 ### Also worth knowing
 

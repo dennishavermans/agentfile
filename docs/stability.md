@@ -107,10 +107,16 @@ These change without a major release, by design:
 
 ## The v1 contract workflow
 
-`ai/contract.yaml`, `init`, `migrate`, `sync`, `watch` and the dashboard are the
-v1 workflow. They are **not deprecated and not removed**: the schema, the
-generated output and the manifest format are unchanged in v2, and they keep
-their tests.
+`ai/contract.yaml`, `init`, `migrate`, `sync` and `watch` are the v1 workflow.
+They are **not deprecated and not removed**: the schema, the generated output
+and the manifest format are unchanged in v2, and they keep their tests.
+
+The exception is the dashboard, `agentfile ui`, retired in 2.9.2 for a security
+reason rather than a design one: it listened on every network interface and
+accepted requests from any web page, so it could not be kept safely. That broke
+the promise above in a patch release, which is the one reason this project will
+do so. The command remains, hidden, and exits 2 with the reason, so a script that
+still calls it fails loudly instead of with "unknown command".
 
 They are no longer the recommended entry point. New work should use the v2
 commands, which read the configuration a repository already has and need no

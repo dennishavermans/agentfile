@@ -1,7 +1,8 @@
 /// <reference types="node" />
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
+import { isInsideDirectory, PathOutsideRootError, resolveInsideRoot } from "./fs/contain.js";
 import { loadContract, loadOverride, resolveAgent, resolveAgentSelection } from "./loader.js";
 import { addMarker } from "./manifest.js";
 import {
@@ -31,7 +32,16 @@ export interface ValidateOptions {
 
 // ─── Helpers ───────────────────────────────────────────────────────────────
 
-function writeOutput(absPath: string, content: string, dryRun: boolean, markers: boolean): string {
+// Every path below comes from the repository: an agent's `output` and
+// `output_pattern`, a skill or artifact name, an artifact's `content_file`, a
+// template file name. `sync` runs on repositories people clone, so each one is
+// checked before it is read or written, and refused when it leads outside the
+// project root (or, for a template, outside its agent's folder). A dry run
+// checks too: it is what the preview shows, and it reads `content_file`.
+
+/** Writes `output` (relative to `root`) unless it leads outside the root. */
+function writeOutput(root: string, output: string, content: string, dryRun: boolean, markers: boolean): string {
+  const absPath = resolveInsideRoot(root, output);
   const finalContent = markers ? addMarker(absPath, content) : content;
   if (!dryRun) {
     const dir = dirname(absPath);
@@ -41,15 +51,32 @@ function writeOutput(absPath: string, content: string, dryRun: boolean, markers:
   return finalContent;
 }
 
+/** An artifact's `content_file`, or undefined when it does not exist. Throws when it leads outside the root. */
+function readContentFile(root: string, contentFile: string): string | undefined {
+  const bodyPath = resolveInsideRoot(root, contentFile);
+  return existsSync(bodyPath) ? readFileSync(bodyPath, "utf-8") : undefined;
+}
+
+const CURSOR_SKILLS_DIR = ".cursor/rules/skills";
+
 // Cursor generates one .mdc file per skill in addition to its main file
 function generateCursorSkillFiles(root: string, contract: Contract, dryRun: boolean, markers: boolean): AgentResult[] {
   if (!contract.skills.length) return [];
 
   return contract.skills.map((skill) => {
-    const output = `.cursor/rules/skills/${skill.name}.mdc`;
+    const output = `${CURSOR_SKILLS_DIR}/${skill.name}.mdc`;
     const rawContent = renderSkillMdc(skill);
     try {
-      const content = writeOutput(join(root, output), rawContent, dryRun, markers);
+      // A skill name is a file name: it may not climb out of the skills folder
+      // into the rest of the project either.
+      if (!isInsideDirectory(resolve(root, CURSOR_SKILLS_DIR), resolve(root, output))) {
+        throw new PathOutsideRootError(
+          output,
+          CURSOR_SKILLS_DIR,
+          `(skill "${skill.name}") resolves to a location outside`,
+        );
+      }
+      const content = writeOutput(root, output, rawContent, dryRun, markers);
       return {
         status: "ok" as const,
         agent: `cursor:skill:${skill.name}`,
@@ -102,8 +129,19 @@ function generateArtifactFiles(
     const tmplConfig = config.artifact_templates[type];
     if (!tmplConfig) continue; // this IDE doesn't handle this artifact type
 
-    // Load the template file from the agent's directory
-    const templatePath = join(agentDir, tmplConfig.template);
+    // Load the template file from the agent's directory, and only from there:
+    // the schema documents `template` as a file name within that folder.
+    let templatePath: string;
+    try {
+      templatePath = resolveInsideRoot(agentDir, tmplConfig.template);
+    } catch (err) {
+      results.push({
+        status: "error",
+        agent: `${agentName}:${type}`,
+        error: err instanceof Error ? err : new Error(String(err)),
+      });
+      continue;
+    }
     if (!existsSync(templatePath)) {
       results.push({
         status: "error",
@@ -116,23 +154,21 @@ function generateArtifactFiles(
 
     if (tmplConfig.aggregate) {
       // ── Aggregate mode: one file for all artifacts of this type ──
-      const bodies = new Map<string, string>();
-      for (const artifact of artifacts) {
-        if (artifact.content_file) {
-          const bodyPath = join(root, artifact.content_file);
-          if (existsSync(bodyPath)) {
-            bodies.set(artifact.name, readFileSync(bodyPath, "utf-8"));
-          }
-        }
-      }
-
-      const tokens = buildAggregateArtifactTokens(artifacts, bodies);
       const output = tmplConfig.output_pattern;
       const label = `${agentName}:${type}`;
 
       try {
+        const bodies = new Map<string, string>();
+        for (const artifact of artifacts) {
+          if (artifact.content_file) {
+            const body = readContentFile(root, artifact.content_file);
+            if (body !== undefined) bodies.set(artifact.name, body);
+          }
+        }
+
+        const tokens = buildAggregateArtifactTokens(artifacts, bodies);
         const rawContent = renderArtifactTemplate(templateContent, tokens);
-        const content = writeOutput(join(root, output), rawContent, dryRun, markers);
+        const content = writeOutput(root, output, rawContent, dryRun, markers);
         results.push({ status: "ok", agent: label, output, content });
       } catch (err) {
         results.push({
@@ -144,21 +180,14 @@ function generateArtifactFiles(
     } else {
       // ── Per-artifact mode: one file per artifact ──
       for (const artifact of artifacts) {
-        let body = "";
-        if (artifact.content_file) {
-          const bodyPath = join(root, artifact.content_file);
-          if (existsSync(bodyPath)) {
-            body = readFileSync(bodyPath, "utf-8");
-          }
-        }
-
-        const tokens = buildArtifactTokens(artifact, body);
         const output = tmplConfig.output_pattern.replace(/\$\{name\}/g, artifact.name);
         const label = `${agentName}:${type}:${artifact.name}`;
 
         try {
+          const body = artifact.content_file ? (readContentFile(root, artifact.content_file) ?? "") : "";
+          const tokens = buildArtifactTokens(artifact, body);
           const rawContent = renderArtifactTemplate(templateContent, tokens);
-          const content = writeOutput(join(root, output), rawContent, dryRun, markers);
+          const content = writeOutput(root, output, rawContent, dryRun, markers);
           results.push({ status: "ok", agent: label, output, content });
         } catch (err) {
           results.push({
@@ -216,14 +245,16 @@ export function generate(options: GenerateOptions): GenerateResult {
       const skillsFormat: SkillsFormat =
         agentName === "copilot" ? "copilot" : agentName === "agents-md" ? "agents-md" : "markdown";
 
-      const outputPath = join(root, resolved.config.output);
+      const output = resolved.config.output;
+      // Checked before the existing file is read for its preserved zones, not
+      // only before writing: reading outside the root is the leak too.
+      const outputPath = resolveInsideRoot(root, output);
       const existingContent = existsSync(outputPath) ? readFileSync(outputPath, "utf-8") : null;
       const preservedZones = existingContent ? extractPreservedZones(existingContent) : new Map<string, string>();
 
       const rawContent = renderTemplate(resolved.template, { contract, override }, skillsFormat, preservedZones);
-      const output = resolved.config.output;
 
-      const content = writeOutput(outputPath, rawContent, dryRun, markers);
+      const content = writeOutput(root, output, rawContent, dryRun, markers);
       results.push({ status: "ok", agent: agentName, output, content });
 
       // Cursor: also generate per-skill .mdc files
