@@ -50,4 +50,17 @@ describe("exit codes at the binary boundary", () => {
     expect(code).toBe(0);
     expect(stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
   });
+
+  it("exits 2 with the reason for the retired ui command, options included", () => {
+    for (const args of [["ui"], ["ui", "--port", "4311"]]) {
+      const { code, stdout } = run(...args);
+      expect(code).toBe(2);
+      expect(stdout).toContain("has been retired");
+    }
+  });
+
+  it("leaves the retired ui command out of --help", () => {
+    const { stdout } = run("--help");
+    expect(stdout).not.toMatch(/^\s+ui\b/m);
+  });
 });

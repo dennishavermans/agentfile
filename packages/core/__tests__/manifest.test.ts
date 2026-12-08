@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -504,5 +504,61 @@ describe("listBackups", () => {
 
     const tags = listBackups(testRoot);
     expect(tags).toEqual(["gamma", "beta", "alpha"]);
+  });
+});
+
+// ─── Containment ───────────────────────────────────────────────────────────
+// The manifest and the backup folder are committed or cloned with the
+// repository, so their paths are repository content. `clean` deletes manifest
+// paths and `rollback` writes backup paths: neither may reach outside the root.
+
+describe("manifest and backup paths stay inside the project", () => {
+  let project: string;
+  let outside: string;
+
+  beforeEach(() => {
+    project = join(testRoot, "repo");
+    outside = join(testRoot, "outside");
+    mkdirSync(project);
+    mkdirSync(outside);
+    writeFileSync(join(outside, "secret.txt"), "not yours");
+  });
+
+  it("readManifest drops entries that lead outside the project", () => {
+    writeFileSync(
+      join(project, MANIFEST_FILE),
+      JSON.stringify({
+        version: 1,
+        lastSync: "2026-01-01T00:00:00.000Z",
+        files: [
+          { path: "CLAUDE.md", ownership: "owned", source: "claude", hash: "a", generatedAt: "x" },
+          { path: "../outside/secret.txt", ownership: "owned", source: "claude", hash: "b", generatedAt: "x" },
+          { path: join(outside, "secret.txt"), ownership: "owned", source: "claude", hash: "c", generatedAt: "x" },
+          { ownership: "owned", source: "claude", hash: "d", generatedAt: "x" },
+        ],
+      }),
+    );
+    const manifest = readManifest(project);
+    expect(manifest?.files.map((f) => f.path)).toEqual(["CLAUDE.md"]);
+  });
+
+  it("captureBackup skips a path that leads outside", () => {
+    writeFileSync(join(project, "CLAUDE.md"), "mine");
+    const entries = captureBackup(project, ["CLAUDE.md", "../outside/secret.txt"]);
+    expect(entries.map((e) => e.path)).toEqual(["CLAUDE.md"]);
+  });
+
+  it("restoreBackup refuses an entry that leads outside", () => {
+    expect(() => restoreBackup(project, [{ path: "../outside/pwned.md", content: "x" }])).toThrow(/outside/);
+    expect(existsSync(join(outside, "pwned.md"))).toBe(false);
+  });
+
+  it("readBackup does not follow a symbolic link planted in a backup folder", () => {
+    const tagDir = join(project, BACKUP_DIR, "tag");
+    mkdirSync(tagDir, { recursive: true });
+    writeFileSync(join(tagDir, "CLAUDE.md"), "backed up");
+    symlinkSync(join(outside, "secret.txt"), join(tagDir, "AGENTS.md"));
+    const entries = readBackup(project, "tag");
+    expect(entries.map((e) => e.path)).toEqual(["CLAUDE.md"]);
   });
 });

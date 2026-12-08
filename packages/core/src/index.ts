@@ -325,6 +325,7 @@ export {
   temporaryDirectorySandbox,
 } from "./evals/index.js";
 // ─── Filesystem port ───────────────────────────────────────────────────────
+export { isInsideDirectory, PathOutsideRootError, resolveInsideRoot, staysInsideRoot } from "./fs/contain.js";
 export type { DirectoryEntry, FileSystem } from "./fs/index.js";
 export { memoryFileSystem, nodeFileSystem } from "./fs/index.js";
 // ─── Intermediate representation ───────────────────────────────────────────

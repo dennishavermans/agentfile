@@ -108,8 +108,6 @@ Add to `package.json`:
 
 > **Requires Node.js >=22.0.0.**
 
-The local dashboard is a separate install, because it ships an HTTP server most projects never want: `npm install --save-dev @agentfile/ui`.
-
 ---
 
 ## Documentation
@@ -505,17 +503,6 @@ npx @agentfile/cli sync             # generate files
 npx @agentfile/cli sync --dry-run   # render without writing — used in CI
 ```
 
-### `npx @agentfile/cli ui`
-Starts a local dashboard in your browser for inspecting your contract, previewing generated files, and monitoring drift.
-
-```bash
-npx @agentfile/cli ui                        # open dashboard on default port 4311
-npx @agentfile/cli ui --port 3000            # custom port
-npx @agentfile/cli ui --root ./packages/app  # inspect a specific directory
-```
-
-Needs `@agentfile/ui` installed alongside the CLI (`npm install --save-dev @agentfile/ui`); it is not pulled in by default, because it ships an HTTP server and a built front end that most installs never use.
-
 ---
 
 ## Your rules file
@@ -754,9 +741,8 @@ for (const r of result.results) {
 | Package | Description |
 |---|---|
 | [`@agentfile/agentfile`](https://www.npmjs.com/package/@agentfile/agentfile) | Convenience wrapper — re-exports the full CLI |
-| [`@agentfile/cli`](https://www.npmjs.com/package/@agentfile/cli) | CLI — `init`, `migrate`, `sync`, `validate`, `watch`, `diff`, `clean`, `rollback`, `ui` |
+| [`@agentfile/cli`](https://www.npmjs.com/package/@agentfile/cli) | CLI — `init`, `migrate`, `sync`, `validate`, `watch`, `diff`, `clean`, `rollback` |
 | [`@agentfile/core`](https://www.npmjs.com/package/@agentfile/core) | Core engine — schema, loader, renderer, generator |
-| [`@agentfile/ui`](https://www.npmjs.com/package/@agentfile/ui) | Local dashboard — interactive UI for managing the contract and inspecting generated files (**beta**, install with `@beta` tag) |
 | [VS Code extension](https://marketplace.visualstudio.com/items?itemName=agentfile.agentfile) | Sidebar, commands, and diagnostics directly in VS Code (**beta**, shows Preview badge on Marketplace) |
 
 ---

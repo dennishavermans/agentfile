@@ -21,6 +21,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { TargetId } from "../capabilities/index.js";
 import { type Diagnostic, diagnostic } from "../diagnostics/index.js";
+import { resolveInsideRoot } from "../fs/contain.js";
 import type { FileSystem } from "../fs/index.js";
 import { type AgentConfiguration, withoutAliases } from "../ir/index.js";
 import { addMarker, hasGeneratedMarker } from "../manifest.js";
@@ -231,7 +232,10 @@ export function applyCompilation(plan: CompilationPlan, root: string): string[] 
   const written: string[] = [];
 
   for (const file of driftedFiles(plan)) {
-    const absolute = join(root, file.path);
+    // Planned paths are fixed names in folders discovery found inside the
+    // project, so this never fires today. It is checked here anyway because this
+    // is where the write happens, and a future target must not be able to forget.
+    const absolute = resolveInsideRoot(root, file.path);
     mkdirSync(dirname(absolute), { recursive: true });
     writeFileSync(absolute, file.content, "utf-8");
     written.push(file.path);
