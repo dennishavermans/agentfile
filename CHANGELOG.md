@@ -7,7 +7,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [2.9.2] — 2026-12-08
 
 `agentfile sync` reads paths from the repository it runs on, and it trusted
 them. A repository written by someone else could make it write a file anywhere
