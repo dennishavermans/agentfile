@@ -7,6 +7,23 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- AGF105 reported bundled files as mentioned by nothing when the skill does
+  point at them, because it searched only the description and the body of
+  `SKILL.md`. It now follows the skill the way an agent reads it: from the
+  description, the `license` field and the body, through every file those point
+  at, by link, path, file name, import (in a script, or in a page's code
+  example) or a named folder (`surfaces/`, `./canvas-fonts`). A file only
+  another unmentioned file points at is still reported. Measured on
+  CybeDefend's skill, 34 files reported before and 2 after, and on Anthropic's
+  public skills, 308 files in 18 skills before and 84 in 6 after. Each count
+  left was confirmed by `scripts/verify-findings.mjs`, whose AGF105 check now
+  applies the same definition, written independently, and also checks the
+  nested-resources form of AGF105 instead of reading it as a claim of zero.
+
 ## [2.9.2] — 2026-12-08
 
 `agentfile sync` reads paths from the repository it runs on, and it trusted

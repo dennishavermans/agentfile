@@ -176,11 +176,21 @@ function verifyDeadPattern(repo, finding) {
   }
 }
 
-/** AGF105: the bundled file must exist and genuinely go unmentioned in the body. */
+/**
+ * AGF105: the bundled file must exist and genuinely go unmentioned.
+ *
+ * "Mentioned" is what an agent reading the skill would follow: starting from
+ * SKILL.md, a file counts once a text it reads names it, by path or file name,
+ * names a folder it sits in (`surfaces/`), or imports it from a script
+ * (`./os` or `./os.js` for os.ts; `from helpers import` for helpers.py). The
+ * texts it reads are SKILL.md and every file already counted. Written with
+ * plain string scans, not agentfile's regular expressions, so the two cannot
+ * share a bug.
+ */
 function verifyUnreferencedResource(repo, finding) {
   const skillFile = finding.location?.file;
-  const body = read(repo, skillFile);
-  if (body === undefined) return record("CONTRADICTED", finding.code, repo, `${skillFile} does not exist`);
+  const skillText = read(repo, skillFile);
+  if (skillText === undefined) return record("CONTRADICTED", finding.code, repo, `${skillFile} does not exist`);
 
   const dir = skillFile.slice(0, skillFile.lastIndexOf("/"));
   const bundled = [];
@@ -199,16 +209,91 @@ function verifyUnreferencedResource(repo, finding) {
   };
   walk(join(repo, dir), "");
 
-  const unmentioned = bundled.filter((rel) => {
-    const base = rel.slice(rel.lastIndexOf("/") + 1);
-    return !body.includes(rel) && !body.includes(base);
-  });
+  // The other AGF105: resources nested more than one folder below the skill.
+  if (finding.data?.deepResources !== undefined) {
+    const deep = bundled.filter((rel) => rel.split("/").length > 2);
+    const claimedDeep = Number(finding.data.deepResources);
+    return deep.length === claimedDeep
+      ? record("CONFIRMED", finding.code, repo, `${claimedDeep} bundled file(s) nested deeper than one folder`)
+      : record("CONTRADICTED", finding.code, repo, `claimed ${claimedDeep} nested, oracle counts ${deep.length}`);
+  }
 
+  const pathChar = (c) => c !== undefined && /[A-Za-z0-9_.\/-]/.test(c);
+  const namesFolder = (text, folder) => {
+    for (let at = text.indexOf(`${folder}/`); at !== -1; at = text.indexOf(`${folder}/`, at + 1)) {
+      const before = text[at - 1];
+      const after = text[at + folder.length + 1];
+      const startsClean = before === undefined || before === "/" || !/[A-Za-z0-9_.-]/.test(before);
+      const sentenceEnd = after === "." && (text[at + folder.length + 2] ?? " ").trim() === "";
+      if (startsClean && (!pathChar(after) || sentenceEnd)) return true;
+    }
+    // An explicit `./folder` names it without a trailing slash.
+    for (let at = text.indexOf(`./${folder}`); at !== -1; at = text.indexOf(`./${folder}`, at + 1)) {
+      const after = text[at + folder.length + 2];
+      if (after === undefined || !/[A-Za-z0-9_-]/.test(after)) return true;
+    }
+    return false;
+  };
+  const stem = (rel) => rel.replace(/\.[^./]+$/, "");
+  const importsOf = (rel, text) => {
+    const out = new Set();
+    const here = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+    const markdown = /\.(md|mdx|markdown)$/.test(rel);
+    if (markdown || /\.(m|c)?[jt]sx?$/.test(rel)) {
+      for (const quote of ['"', "'"]) {
+        for (const piece of text.split(quote).filter((_, i) => i % 2 === 1)) {
+          if (!piece.startsWith("./") && !piece.startsWith("../")) continue;
+          const target = posix.normalize(posix.join(here, piece));
+          out.add(stem(target));
+          out.add(`${target}/index`);
+        }
+      }
+    }
+    if (markdown || rel.endsWith(".py")) {
+      for (const line of text.split("\n")) {
+        const words = line.trim().replaceAll(",", " ").split(/\s+/);
+        if (words[0] === "import") for (const m of words.slice(1)) out.add(posix.join(here, m.replaceAll(".", "/")));
+        if (words[0] === "from" && words[2] === "import") {
+          const dots = words[1].length - words[1].replace(/^\.+/, "").length;
+          const base = dots > 1 ? posix.normalize(posix.join(here, "../".repeat(dots - 1))) : here;
+          const mod = words[1].replace(/^\.+/, "");
+          if (mod) out.add(posix.join(base, mod.replaceAll(".", "/")));
+          else for (const m of words.slice(3)) out.add(posix.join(base, m.replace(/[()]/g, "")));
+        }
+      }
+    }
+    return out;
+  };
+
+  const counted = new Set();
+  const queue = [{ rel: "SKILL.md", text: skillText }];
+  while (queue.length) {
+    const { rel: from, text } = queue.shift();
+    const imported = importsOf(from, text);
+    for (const rel of bundled) {
+      if (counted.has(rel)) continue;
+      const base = rel.slice(rel.lastIndexOf("/") + 1);
+      const folders = rel.split("/").slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join("/"));
+      const named =
+        text.includes(rel) ||
+        text.includes(base) ||
+        folders.some((folder) => namesFolder(text, folder)) ||
+        imported.has(stem(rel)) ||
+        imported.has(rel.replace(/\/__init__\.py$/, "")) ||
+        imported.has(stem(rel).replace(/\/index$/, "") + "/index");
+      if (!named) continue;
+      counted.add(rel);
+      const body = read(repo, `${dir}/${rel}`);
+      if (body !== undefined && body.length <= 256 * 1024 && !body.includes("\u0000")) queue.push({ rel, text: body });
+    }
+  }
+
+  const unmentioned = bundled.filter((rel) => !counted.has(rel));
   const claimed = Number(finding.data?.unreferenced ?? 0);
   if (unmentioned.length === claimed) {
     record("CONFIRMED", finding.code, repo, `${claimed} bundled file(s) unmentioned: ${unmentioned.join(", ") || "none"}`);
   } else {
-    record("CONTRADICTED", finding.code, repo, `claimed ${claimed} unmentioned, oracle counts ${unmentioned.length}`);
+    record("CONTRADICTED", finding.code, repo, `claimed ${claimed} unmentioned, oracle counts ${unmentioned.length}: ${unmentioned.join(", ")}`);
   }
 }
 

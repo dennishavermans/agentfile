@@ -165,7 +165,9 @@ const skillQuality: Rule = {
   layer: "quality",
   description: "Skills that are valid but hard to route on, oversized, or not portable",
   emits: ["AGF103", "AGF104", "AGF105", "AGF106"],
-  run: (context) => ({ diagnostics: analyzeSkillQuality(context.configuration) }),
+  run: (context) => ({
+    diagnostics: analyzeSkillQuality(context.configuration, { root: context.root, fs: context.fs }),
+  }),
 };
 
 /**

@@ -158,7 +158,14 @@ tokenizer.
 
 ### `AGF105` skill-resource-layout · info · active
 Bundled files are not laid out as the specification expects: nested deeper than
-one level, or never mentioned anywhere in the body.
+one level, or mentioned by nothing in the skill.
+
+"Mentioned" follows the skill the way an agent reads it. It starts from the
+description, the `license` field and the body, then reads every file those point
+at, and the files that one points at. A file counts when it is linked, named by
+path or file name, imported (by a script, or in a page's code example), or in a
+folder that is named, as `surfaces/` or `./canvas-fonts`. A file only another
+unmentioned file points at is still reported.
 
 Info severity throughout, deliberately. A platform may list a skill directory
 rather than following links, so an unreferenced file is not necessarily broken —
