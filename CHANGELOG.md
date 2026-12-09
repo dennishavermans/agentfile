@@ -21,8 +21,21 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   CybeDefend's skill, 34 files reported before and 2 after, and on Anthropic's
   public skills, 308 files in 18 skills before and 84 in 6 after. Each count
   left was confirmed by `scripts/verify-findings.mjs`, whose AGF105 check now
-  applies the same definition, written independently, and also checks the
-  nested-resources form of AGF105 instead of reading it as a claim of zero.
+  applies the same definition, written independently.
+
+- AGF105 reported resources "nested more than one level deep" by counting
+  folders, which the specification does not limit: it allows any files and
+  directories, and Anthropic's skill guidance itself organises references as
+  `reference/finance.md`. Its "Keep file references one level deep from
+  `SKILL.md`. Avoid deeply nested reference chains." is about chains, so that is
+  what AGF105 now reports: a Markdown page SKILL.md does not point at, reached
+  only through another page, with the page it came from. The finding's `data`
+  carries `chainedReferences`; `deepResources` is no longer emitted. Measured
+  against 2.9.2: CybeDefend's skill went from a finding on 11 nested icons to
+  none, and Anthropic's public skills from four findings on 230 nested files to
+  one, on `claude-api`, whose 10 pages each sit at least two links from
+  SKILL.md. `scripts/verify-findings.mjs` checks the chain form independently
+  and confirms it.
 
 ## [2.9.2] — 2026-12-08
 

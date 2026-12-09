@@ -157,8 +157,16 @@ Token figures are estimated from character length, not measured with any target'
 tokenizer.
 
 ### `AGF105` skill-resource-layout · info · active
-Bundled files are not laid out as the specification expects: nested deeper than
-one level, or mentioned by nothing in the skill.
+Bundled files are not laid out as the specification expects: a page reached only
+through another page, or a file mentioned by nothing in the skill.
+
+The specification's "Keep file references one level deep from `SKILL.md`. Avoid
+deeply nested reference chains." is about chains, not folders: a skill may hold
+any files and directories, and a page at `reference/api/errors.md` is fine when
+SKILL.md points at it. What is reported is a Markdown page SKILL.md does not
+point at that another bundled page does, which an agent may preview with `head`
+rather than read in full. Pages only: a script importing a script, or reading a
+template, is not a reference chain.
 
 "Mentioned" follows the skill the way an agent reads it. It starts from the
 description, the `license` field and the body, then reads every file those point

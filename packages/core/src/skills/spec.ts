@@ -35,7 +35,12 @@ export const NAME_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 export const RECOMMENDED_BODY_TOKENS = 5000;
 export const RECOMMENDED_BODY_LINES = 500;
 
-/** Spec: references should be relative paths, one level deep. */
+/**
+ * Spec: "Keep file references one level deep from `SKILL.md`." That is the
+ * length of a reference chain — SKILL.md pointing at a file, rather than at a
+ * file that points at another — not how deep a file sits in folders, which
+ * the specification does not limit. AGF105 reports the chains.
+ */
 export const MAX_RESOURCE_DEPTH = 1;
 
 /**
@@ -123,7 +128,10 @@ export function describeNameProblem(name: string, problem: NameProblem): string 
   }
 }
 
-/** Depth of a resource path below the skill directory. `scripts/build.sh` is 1. */
+/**
+ * Folder depth of a resource below the skill directory. `scripts/build.sh` is 1.
+ * Not limited by the specification; see MAX_RESOURCE_DEPTH.
+ */
 export function resourceDepth(relativePath: string): number {
   return relativePath.split("/").length - 1;
 }

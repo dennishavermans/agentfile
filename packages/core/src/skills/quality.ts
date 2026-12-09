@@ -24,10 +24,8 @@ import {
   CLAUDE_EXTENSION_FIELDS,
   CLAUDE_LISTING_LIMIT,
   CURSOR_EXTENSION_FIELDS,
-  MAX_RESOURCE_DEPTH,
   RECOMMENDED_BODY_LINES,
   RECOMMENDED_BODY_TOKENS,
-  resourceDepth,
 } from "./spec.js";
 
 const SPEC_URL = "https://agentskills.io/specification";
@@ -447,22 +445,30 @@ function readBundled(skill: SkillEntry, path: string, options: SkillResourceOpti
   return text;
 }
 
+/** How a bundled file is reached. */
+interface Reach {
+  /** Pointed at by SKILL.md itself: its description, licence or body. */
+  fromSkill: boolean;
+  /** Bundled Markdown pages that point at it. */
+  fromPages: string[];
+}
+
 /**
- * The bundled files something in the skill points at.
+ * The bundled files something in the skill points at, and from where.
  *
- * Starts from what is always loaded, the description, the licence and the body, and follows
- * every file they point at through to the files that one points at, the way an
- * agent reading the skill would. A file counts as pointed at when it is linked,
- * named by path or by file name, sits in a folder that is named, or is
- * imported by a script that is itself pointed at. A file reachable only from
- * another unreferenced file stays unreferenced: a chain no one starts is still
- * left over.
+ * Starts from what is always loaded, the description, the licence and the
+ * body, and follows every file they point at through to the files that one
+ * points at, the way an agent reading the skill would. A file counts as
+ * pointed at when it is linked, named by path or by file name, sits in a
+ * folder that is named, or is imported by a script or a page's code example.
+ * A file reachable only from another unreferenced file stays unreferenced: a
+ * chain no one starts is still left over.
  *
- * Without `options` nothing is read, and only the description and the body
- * count, which is what this check did before it followed references.
+ * Without `options` nothing is read, and only the description, the licence and
+ * the body count, which is what this check did before it followed references.
  */
-function reachedResources(skill: SkillEntry, options?: SkillResourceOptions): Set<string> {
-  const reached = new Set<string>();
+function resourceReach(skill: SkillEntry, options?: SkillResourceOptions): Map<string, Reach> {
+  const reach = new Map<string, Reach>();
   const folders = [...new Set(skill.resources.flatMap((resource) => foldersOf(resource.path)))];
   // `license` belongs with them: the specification defines it as a licence name
   // or a reference to a bundled licence file, and `license: Complete terms in
@@ -475,23 +481,34 @@ function reachedResources(skill: SkillEntry, options?: SkillResourceOptions): Se
     const references = referencedPaths(source.text);
     const named = new Set(folders.filter((folder) => mentionsFolder(source.text, folder)));
     const imported = importedPaths(source.file, source.text);
+    const page = source.file !== undefined && MARKDOWN_EXTENSIONS.includes(extensionOf(source.file));
 
     for (const resource of skill.resources) {
-      if (reached.has(resource.path)) continue;
+      if (resource.path === source.file) continue;
       const pointedAt =
         imported.has(resource.path) ||
         foldersOf(resource.path).some((folder) => named.has(folder)) ||
         isReferenced(resource.path, references, source.text);
       if (!pointedAt) continue;
 
-      reached.add(resource.path);
+      const known = reach.get(resource.path);
+      if (known) {
+        if (page && source.file) known.fromPages.push(source.file);
+        continue;
+      }
+      reach.set(resource.path, {
+        fromSkill: source.file === undefined,
+        fromPages: page && source.file ? [source.file] : [],
+      });
       const text = options ? readBundled(skill, resource.path, options) : undefined;
       if (text !== undefined) pending.push({ file: resource.path, text });
     }
   }
 
-  return reached;
+  return reach;
 }
+
+const BEST_PRACTICES_URL = "https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices";
 
 /**
  * AGF105 for resource layout.
@@ -506,23 +523,50 @@ export function resourceDiagnostics(configuration: AgentConfiguration, options?:
   for (const skill of configuration.skills) {
     if (!skill.resources.length) continue;
 
-    const deep = skill.resources.filter((resource) => resourceDepth(resource.path) > MAX_RESOURCE_DEPTH);
-    if (deep.length) {
+    const reach = resourceReach(skill, options);
+
+    // "Keep file references one level deep from SKILL.md" is about reference
+    // chains, not folders: the specification allows any files and directories,
+    // and Anthropic's own guidance organises references as
+    // `reference/finance.md`. Measuring folder depth reported CybeDefend's
+    // `assets/tools/*.png` and every page under `references/api/` while saying
+    // nothing about the chain the rule is for: a page only another page links
+    // to, which an agent may preview rather than read. Pages only, because a
+    // script importing a script is code, not a reference an agent reads.
+    const chained = skill.resources.filter((resource) => {
+      const found = reach.get(resource.path);
+      return (
+        MARKDOWN_EXTENSIONS.includes(extensionOf(resource.path)) &&
+        found &&
+        !found.fromSkill &&
+        found.fromPages.length > 0
+      );
+    });
+    if (chained.length) {
       diagnostics.push(
         diagnostic({
           code: "AGF105",
-          message: `Skill "${label(skill)}" has ${deep.length} resource${deep.length === 1 ? "" : "s"} nested more than one level deep`,
+          message: `Skill "${label(skill)}" has ${chained.length} page${chained.length === 1 ? "" : "s"} reached only through another page`,
           explanation: [
-            "The specification expects resource references to be relative paths one level",
-            "deep. Deeper nesting is not guaranteed to be discovered by every platform.",
+            'The specification asks for references one level deep: "Keep file references',
+            'one level deep from `SKILL.md`. Avoid deeply nested reference chains."',
+            "Anthropic's skill-authoring guidance gives the reason: a file referenced from",
+            "another referenced file may be previewed with `head` rather than read in full,",
+            "so what it says can be missed. SKILL.md does not point at these; another page does:",
             "",
-            ...deep.slice(0, 5).map((resource) => `  ${resource.path}`),
-            ...(deep.length > 5 ? [`  …and ${deep.length - 5} more`] : []),
-            `\nSpecification:\n  ${SPEC_URL}`,
+            ...chained
+              .slice(0, 5)
+              .map((resource) => `  ${resource.path} (from ${reach.get(resource.path)?.fromPages[0]})`),
+            ...(chained.length > 5 ? [`  …and ${chained.length - 5} more`] : []),
+            "",
+            "Folders are not the concern: a page may sit at any depth, as long as SKILL.md",
+            "points at it.",
+            `\nSpecification:\n  ${SPEC_URL}#file-references`,
+            `Skill authoring best practices:\n  ${BEST_PRACTICES_URL}`,
           ].join("\n"),
-          suggestion: "Flatten these into `scripts/`, `references/`, or `assets/` directly.",
+          suggestion: "Link each of these from SKILL.md, or name the folder they sit in there.",
           location: locationOf(skill),
-          data: { skill: label(skill), deepResources: deep.length },
+          data: { skill: label(skill), chainedReferences: chained.length },
         }),
       );
     }
@@ -537,8 +581,7 @@ export function resourceDiagnostics(configuration: AgentConfiguration, options?:
     // the 50 files in CybeDefend's skill as mentioned by nothing, when 32 are
     // linked from its pages, imported by its scripts, or sit in `surfaces/`,
     // a folder its body names. The two left are the ones nothing points at.
-    const reached = reachedResources(skill, options);
-    const unreferenced = skill.resources.filter((resource) => !reached.has(resource.path));
+    const unreferenced = skill.resources.filter((resource) => !reach.has(resource.path));
 
     if (unreferenced.length) {
       diagnostics.push(
