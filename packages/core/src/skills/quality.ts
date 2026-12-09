@@ -12,10 +12,14 @@
  * carries its own threshold, and says where the threshold came from.
  */
 
+import { join } from "node:path";
 import { analyzeSkillRouting, estimateContext, jaccardSimilarity, tokenize } from "../analysis/index.js";
 import { type Diagnostic, diagnostic, type Location } from "../diagnostics/index.js";
+import type { FileSystem } from "../fs/index.js";
 import type { AgentConfiguration, SkillEntry } from "../ir/index.js";
-import { basenameOf } from "../paths/index.js";
+import { basenameOf, dirnameOf } from "../paths/index.js";
+import { resolveRelative } from "./references.js";
+import { MAX_INSPECTED_BYTES } from "./security.js";
 import {
   CLAUDE_EXTENSION_FIELDS,
   CLAUDE_LISTING_LIMIT,
@@ -276,6 +280,219 @@ function isReferenced(resourcePath: string, references: ReadonlySet<string>, bod
   return body.includes(resourcePath) || body.includes(name);
 }
 
+/** Where to read the files a skill bundles, so references can be followed through them. */
+export interface SkillResourceOptions {
+  /** Absolute project root. */
+  root: string;
+  fs: FileSystem;
+  /** Largest bundled file to read. Defaults to `MAX_INSPECTED_BYTES`. */
+  maxBytes?: number;
+}
+
+/**
+ * Files never read for the paths they mention: images, media, archives, fonts
+ * and compiled code. Skipped before reading, so a large binary costs nothing;
+ * anything else is read and dropped if it turns out to be binary after all.
+ */
+const BINARY_EXTENSIONS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".ico",
+  ".bmp",
+  ".tif",
+  ".tiff",
+  ".avif",
+  ".pdf",
+  ".zip",
+  ".gz",
+  ".tgz",
+  ".bz2",
+  ".xz",
+  ".7z",
+  ".tar",
+  ".jar",
+  ".mp3",
+  ".mp4",
+  ".wav",
+  ".ogg",
+  ".mov",
+  ".webm",
+  ".woff",
+  ".woff2",
+  ".ttf",
+  ".otf",
+  ".eot",
+  ".wasm",
+  ".so",
+  ".dylib",
+  ".dll",
+  ".exe",
+  ".bin",
+  ".class",
+  ".pyc",
+  ".node",
+]);
+
+const JS_EXTENSIONS = [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx"];
+const MARKDOWN_EXTENSIONS = [".md", ".mdx", ".markdown"];
+
+function extensionOf(path: string): string {
+  const name = basenameOf(path).toLowerCase();
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot) : "";
+}
+
+/**
+ * The files a script imports, as paths relative to the skill directory.
+ *
+ * JavaScript and TypeScript import a sibling as `./os.mjs` — which the
+ * file-name check already sees — but just as often as `./os`, or as `./os.js`
+ * for a file that is `os.ts`. Python imports a module, never a file name.
+ * Each import is turned into the files it could load; for JavaScript only
+ * relative imports count, because a bare specifier is a package, not something
+ * in the skill. Markdown is read for both, since its code examples import too.
+ */
+function importedPaths(file: string | undefined, text: string): Set<string> {
+  // No file is SKILL.md itself, at the skill's root.
+  const directory = file ? dirnameOf(file) : "";
+  const found = new Set<string>();
+  const extension = file ? extensionOf(file) : ".md";
+  // A page's code examples count too: a body that shows
+  // `from core.gif_builder import GIFBuilder` tells the agent to load that file.
+  const prose = MARKDOWN_EXTENSIONS.includes(extension);
+
+  if (prose || JS_EXTENSIONS.includes(extension)) {
+    const specifiers = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["'](\.{1,2}\/[^"'\n]+)["']/g;
+    for (const match of text.matchAll(specifiers)) {
+      const resolved = resolveRelative(directory, match[1]);
+      if (!resolved) continue;
+      found.add(resolved);
+      for (const candidate of JS_EXTENSIONS) {
+        found.add(`${resolved}${candidate}`);
+        found.add(`${resolved}/index${candidate}`);
+      }
+      // TypeScript's ESM convention: `./util.js` in the source names `util.ts`.
+      if (/\.[mc]?js$/.test(resolved)) {
+        for (const candidate of [".ts", ".mts", ".cts", ".tsx"]) found.add(resolved.replace(/\.[mc]?js$/, candidate));
+      }
+    }
+  }
+
+  if (prose || extension === ".py") {
+    const module = (base: string | undefined, name: string) => {
+      if (base === undefined || !name) return;
+      const path = [base, name.replaceAll(".", "/")].filter(Boolean).join("/");
+      found.add(`${path}.py`);
+      found.add(`${path}/__init__.py`);
+    };
+    const names = (list: string) =>
+      list
+        .replace(/[()]/g, "")
+        .split(",")
+        .map((part) => part.trim().split(/\s+/)[0])
+        .filter(Boolean);
+
+    for (const match of text.matchAll(/^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+([^\n#]+)/gm)) {
+      const [, dots, from, imported] = match;
+      // `from .x import y` climbs one package per dot beyond the first; a
+      // script run directly finds its siblings by plain name, so no dots means
+      // the script's own folder.
+      const base = dots.length > 1 ? resolveRelative(directory, "../".repeat(dots.length - 1)) : directory;
+      if (from) module(base, from);
+      else for (const name of names(imported)) module(base, name);
+    }
+    for (const match of text.matchAll(/^[ \t]*import[ \t]+([^\n#]+)/gm)) {
+      for (const name of names(match[1])) module(directory, name);
+    }
+  }
+
+  return found;
+}
+
+/**
+ * True when `text` names `folder/` as a folder: followed by nothing that
+ * continues the path. `surfaces/` names the folder; `surfaces/browser.md` names
+ * a file and is judged as one. A path that only ends in the folder's name, such
+ * as `<skill>/surfaces/` or `../surfaces/`, names it too, and so does one that
+ * ends a sentence: the full stop in `under assets/.` is punctuation. An explicit
+ * `./canvas-fonts` needs no trailing slash; a bare word without one is prose.
+ */
+function mentionsFolder(text: string, folder: string): boolean {
+  const escaped = folder.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(
+    `(?:^|[\\s(\\[\`'"/])(?:(?:\\./)?${escaped}/|\\./${escaped})(?=$|[\\s)\\]\`'",;:!?*|]|\\.(?:\\s|$))`,
+    "m",
+  ).test(text);
+}
+
+/** Every folder a resource sits in, innermost last: `assets/tools/x.png` gives `assets`, `assets/tools`. */
+function foldersOf(path: string): string[] {
+  const segments = path.split("/").slice(0, -1);
+  return segments.map((_, index) => segments.slice(0, index + 1).join("/"));
+}
+
+/** A bundled file's text, or undefined when it is binary, too large, or unreadable. */
+function readBundled(skill: SkillEntry, path: string, options: SkillResourceOptions): string | undefined {
+  if (!skill.directory || BINARY_EXTENSIONS.has(extensionOf(path))) return undefined;
+  let text: string;
+  try {
+    text = options.fs.readFile(join(options.root, skill.directory, path));
+  } catch {
+    return undefined;
+  }
+  if (text.length > (options.maxBytes ?? MAX_INSPECTED_BYTES) || text.includes("\u0000")) return undefined;
+  return text;
+}
+
+/**
+ * The bundled files something in the skill points at.
+ *
+ * Starts from what is always loaded, the description, the licence and the body, and follows
+ * every file they point at through to the files that one points at, the way an
+ * agent reading the skill would. A file counts as pointed at when it is linked,
+ * named by path or by file name, sits in a folder that is named, or is
+ * imported by a script that is itself pointed at. A file reachable only from
+ * another unreferenced file stays unreferenced: a chain no one starts is still
+ * left over.
+ *
+ * Without `options` nothing is read, and only the description and the body
+ * count, which is what this check did before it followed references.
+ */
+function reachedResources(skill: SkillEntry, options?: SkillResourceOptions): Set<string> {
+  const reached = new Set<string>();
+  const folders = [...new Set(skill.resources.flatMap((resource) => foldersOf(resource.path)))];
+  // `license` belongs with them: the specification defines it as a licence name
+  // or a reference to a bundled licence file, and `license: Complete terms in
+  // LICENSE.txt` is how Anthropic's own skills point at theirs.
+  const pending: Array<{ file?: string; text: string }> = [
+    { text: [skill.description, skill.license ?? "", skill.body].join("\n") },
+  ];
+
+  for (let source = pending.pop(); source; source = pending.pop()) {
+    const references = referencedPaths(source.text);
+    const named = new Set(folders.filter((folder) => mentionsFolder(source.text, folder)));
+    const imported = importedPaths(source.file, source.text);
+
+    for (const resource of skill.resources) {
+      if (reached.has(resource.path)) continue;
+      const pointedAt =
+        imported.has(resource.path) ||
+        foldersOf(resource.path).some((folder) => named.has(folder)) ||
+        isReferenced(resource.path, references, source.text);
+      if (!pointedAt) continue;
+
+      reached.add(resource.path);
+      const text = options ? readBundled(skill, resource.path, options) : undefined;
+      if (text !== undefined) pending.push({ file: resource.path, text });
+    }
+  }
+
+  return reached;
+}
+
 /**
  * AGF105 for resource layout.
  *
@@ -283,7 +500,7 @@ function isReferenced(resourcePath: string, references: ReadonlySet<string>, bod
  * rather than following links, so an unreferenced file is not necessarily
  * broken — it is worth knowing about and not worth failing a build over.
  */
-export function resourceDiagnostics(configuration: AgentConfiguration): Diagnostic[] {
+export function resourceDiagnostics(configuration: AgentConfiguration, options?: SkillResourceOptions): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
 
   for (const skill of configuration.skills) {
@@ -315,9 +532,13 @@ export function resourceDiagnostics(configuration: AgentConfiguration): Diagnost
     // says "see references/setup.md" has pointed at that file as plainly as the
     // body could. Searching only the body reported real, linked resources as
     // orphans — found by verifying agentfile's own findings against PostHog.
-    const mentions = `${skill.description}\n${skill.body}`;
-    const references = referencedPaths(mentions);
-    const unreferenced = skill.resources.filter((resource) => !isReferenced(resource.path, references, mentions));
+    //
+    // So do the files those point at. Searching only SKILL.md reported 34 of
+    // the 50 files in CybeDefend's skill as mentioned by nothing, when 32 are
+    // linked from its pages, imported by its scripts, or sit in `surfaces/`,
+    // a folder its body names. The two left are the ones nothing points at.
+    const reached = reachedResources(skill, options);
+    const unreferenced = skill.resources.filter((resource) => !reached.has(resource.path));
 
     if (unreferenced.length) {
       diagnostics.push(
@@ -325,8 +546,13 @@ export function resourceDiagnostics(configuration: AgentConfiguration): Diagnost
           code: "AGF105",
           message: `Skill "${label(skill)}" bundles ${unreferenced.length} file${unreferenced.length === 1 ? "" : "s"} nothing mentions`,
           explanation: [
-            "These files ship with the skill and neither its description nor its body",
-            "points at them:",
+            ...(options
+              ? [
+                  "These files ship with the skill, and nothing in it points at them: not its",
+                  "description, licence or body, and no file those lead to, by link, by name,",
+                  "by folder, or by import:",
+                ]
+              : ["These files ship with the skill and neither its description, licence nor body", "points at them:"]),
             "",
             ...unreferenced.slice(0, 5).map((resource) => `  ${resource.path} (${resource.kind})`),
             ...(unreferenced.length > 5 ? [`  …and ${unreferenced.length - 5} more`] : []),
@@ -417,12 +643,12 @@ export function portabilityDiagnostics(configuration: AgentConfiguration): Diagn
 }
 
 /** Every quality finding for every skill. */
-export function analyzeSkillQuality(configuration: AgentConfiguration): Diagnostic[] {
+export function analyzeSkillQuality(configuration: AgentConfiguration, options?: SkillResourceOptions): Diagnostic[] {
   return [
     ...routingDiagnostics(configuration),
     ...ambiguousRoutingDiagnostics(configuration),
     ...contextDiagnostics(configuration),
-    ...resourceDiagnostics(configuration),
+    ...resourceDiagnostics(configuration, options),
     ...portabilityDiagnostics(configuration),
   ];
 }

@@ -1,3 +1,4 @@
+export type { SkillResourceOptions } from "./quality.js";
 export {
   AMBIGUOUS_DESCRIPTION_SIMILARITY,
   ambiguousRoutingDiagnostics,

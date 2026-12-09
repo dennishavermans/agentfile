@@ -438,6 +438,176 @@ describe("resourceDiagnostics", () => {
   });
 });
 
+describe("resourceDiagnostics — following references through bundled files", () => {
+  // CybeDefend's skill bundles 50 files. Reading only SKILL.md reported 34 as
+  // mentioned by nothing; 32 of them are linked from its pages, imported by its
+  // scripts, or sit in a folder its body names. These tests pin each route.
+  const DIR = ".claude/skills/deploy";
+  const files = (contents: Record<string, string>) =>
+    memoryFileSystem(
+      Object.fromEntries(Object.entries(contents).map(([path, text]) => [`${ROOT}/${DIR}/${path}`, text])),
+    );
+  const unreferencedIn = (found: ReturnType<typeof resourceDiagnostics>) =>
+    found.find((item) => item.data?.unreferenced)?.explanation ?? "";
+  const resources = (...paths: string[]) =>
+    paths.map((path) => ({ path, kind: path.startsWith("scripts/") ? ("script" as const) : ("other" as const) }));
+
+  it("counts a file linked from a page the body links to", () => {
+    const fs = files({ "audit.md": "Read [the browser page](surfaces/browser.md).", "surfaces/browser.md": "x" });
+    const configuration = configurationOf(
+      skill({ body: "Follow [audit.md](audit.md).", resources: resources("audit.md", "surfaces/browser.md") }),
+    );
+
+    expect(resourceDiagnostics(configuration, { root: ROOT, fs })).toEqual([]);
+  });
+
+  it("counts a licence file the license field names", () => {
+    // The specification defines `license` as a licence name or a reference to a
+    // bundled licence file; Anthropic's skills write `Complete terms in LICENSE.txt`.
+    const licensed = skill({ body: "Nothing here.", resources: resources("LICENSE.txt") });
+    licensed.license = "Complete terms in LICENSE.txt";
+
+    expect(resourceDiagnostics(configurationOf(licensed))).toEqual([]);
+  });
+
+  it("reads nothing without a filesystem, and reports as it always did", () => {
+    const configuration = configurationOf(
+      skill({ body: "Follow [audit.md](audit.md).", resources: resources("audit.md", "surfaces/browser.md") }),
+    );
+
+    expect(unreferencedIn(resourceDiagnostics(configuration))).toContain("surfaces/browser.md");
+  });
+
+  it("keeps reporting a file that only another unreferenced file mentions", () => {
+    const fs = files({ "old.md": "See [notes](notes.md).", "notes.md": "x" });
+    const configuration = configurationOf(skill({ body: "Nothing here.", resources: resources("old.md", "notes.md") }));
+    const explanation = unreferencedIn(resourceDiagnostics(configuration, { root: ROOT, fs }));
+
+    expect(explanation).toContain("old.md");
+    expect(explanation).toContain("notes.md");
+  });
+
+  it("counts every file in a folder the body names, nested folders included", () => {
+    const fs = files({});
+    const configuration = configurationOf(
+      skill({
+        body: "Each surface has its page (`surfaces/`), and the icons live under <skill>/assets/.",
+        resources: resources("surfaces/browser.md", "surfaces/infra/cloud.md", "assets/tools/trivy.svg"),
+      }),
+    );
+
+    expect(resourceDiagnostics(configuration, { root: ROOT, fs }).filter((item) => item.data?.unreferenced)).toEqual(
+      [],
+    );
+  });
+
+  it("counts a folder named as ./folder without a trailing slash, but not a bare word", () => {
+    // Anthropic's canvas-design: "Search the `./canvas-fonts` directory."
+    const fs = files({});
+    const configuration = configurationOf(
+      skill({
+        body: "Search the `./canvas-fonts` directory. Keep the surfaces tidy.",
+        resources: resources("canvas-fonts/Lora-Regular.ttf", "surfaces/browser.md"),
+      }),
+    );
+    const explanation = unreferencedIn(resourceDiagnostics(configuration, { root: ROOT, fs }));
+
+    expect(explanation).not.toContain("canvas-fonts");
+    expect(explanation).toContain("surfaces/browser.md");
+  });
+
+  it("counts modules the body's code examples import", () => {
+    // Anthropic's slack-gif-creator shows `from core.gif_builder import GIFBuilder`.
+    const fs = files({});
+    const configuration = configurationOf(
+      skill({
+        body: "```python\nfrom core.gif_builder import GIFBuilder\nfrom PIL import Image\n```",
+        resources: resources("core/gif_builder.py"),
+      }),
+    );
+
+    expect(resourceDiagnostics(configuration, { root: ROOT, fs })).toEqual([]);
+  });
+
+  it("does not read a file path as a folder mention", () => {
+    const fs = files({ "surfaces/browser.md": "x" });
+    const configuration = configurationOf(
+      skill({ body: "Read surfaces/browser.md.", resources: resources("surfaces/browser.md", "surfaces/other.md") }),
+    );
+    const explanation = unreferencedIn(resourceDiagnostics(configuration, { root: ROOT, fs }));
+
+    expect(explanation).toContain("surfaces/other.md");
+    expect(explanation).not.toContain("surfaces/browser.md");
+  });
+
+  it("counts files a named script imports, with or without an extension", () => {
+    const fs = files({
+      "scripts/start.mjs":
+        'import { os } from "./os.mjs";\nimport { trust } from "./lib/trust";\nconst s = await import("./setup.js");',
+      "scripts/os.mjs": "export const os = 1;",
+      "scripts/lib/trust.ts": "export const trust = 1;",
+      "scripts/setup.ts": "export {};",
+    });
+    const configuration = configurationOf(
+      skill({
+        body: "Run `node <skill>/scripts/start.mjs`.",
+        resources: resources("scripts/start.mjs", "scripts/os.mjs", "scripts/lib/trust.ts", "scripts/setup.ts"),
+      }),
+    );
+
+    expect(resourceDiagnostics(configuration, { root: ROOT, fs }).filter((item) => item.data?.unreferenced)).toEqual(
+      [],
+    );
+  });
+
+  it("counts Python modules a named script imports", () => {
+    const fs = files({
+      "scripts/main.py": "import tools\nfrom helpers import load\nfrom .pkg.mod import thing\n",
+      "scripts/tools/__init__.py": "",
+      "scripts/helpers.py": "",
+      "scripts/pkg/mod.py": "",
+    });
+    const configuration = configurationOf(
+      skill({
+        body: "Run scripts/main.py.",
+        resources: resources(
+          "scripts/main.py",
+          "scripts/tools/__init__.py",
+          "scripts/helpers.py",
+          "scripts/pkg/mod.py",
+        ),
+      }),
+    );
+
+    expect(resourceDiagnostics(configuration, { root: ROOT, fs }).filter((item) => item.data?.unreferenced)).toEqual(
+      [],
+    );
+  });
+
+  it("does not follow a file too large to read, or a binary one", () => {
+    const fs = files({
+      "big.md": `${"x".repeat(64)} notes.md`,
+      "blob.dat": "\u0000 extra.md",
+      "notes.md": "",
+      "extra.md": "",
+    });
+    const configuration = configurationOf(
+      skill({ body: "See big.md and blob.dat.", resources: resources("big.md", "blob.dat", "notes.md", "extra.md") }),
+    );
+    const explanation = unreferencedIn(resourceDiagnostics(configuration, { root: ROOT, fs, maxBytes: 32 }));
+
+    expect(explanation).toContain("notes.md");
+    expect(explanation).toContain("extra.md");
+  });
+
+  it("says what it searched when it followed references", () => {
+    const fs = files({});
+    const configuration = configurationOf(skill({ body: "Nothing here.", resources: resources("scripts/old.sh") }));
+
+    expect(unreferencedIn(resourceDiagnostics(configuration, { root: ROOT, fs }))).toContain("no file those lead to");
+  });
+});
+
 describe("checkSkillReferences", () => {
   it("reports a link that resolves to no file", () => {
     const [found] = checkSkillReferences(

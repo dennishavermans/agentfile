@@ -87,7 +87,7 @@ function withoutCode(body: string): string[] {
 }
 
 /** Resolves a relative link against a directory, collapsing `.` and `..`. */
-function resolveRelative(directory: string, target: string): string | undefined {
+export function resolveRelative(directory: string, target: string): string | undefined {
   const segments = directory ? directory.split("/") : [];
 
   for (const segment of target.split("/")) {
