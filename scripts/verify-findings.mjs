@@ -209,15 +209,6 @@ function verifyUnreferencedResource(repo, finding) {
   };
   walk(join(repo, dir), "");
 
-  // The other AGF105: resources nested more than one folder below the skill.
-  if (finding.data?.deepResources !== undefined) {
-    const deep = bundled.filter((rel) => rel.split("/").length > 2);
-    const claimedDeep = Number(finding.data.deepResources);
-    return deep.length === claimedDeep
-      ? record("CONFIRMED", finding.code, repo, `${claimedDeep} bundled file(s) nested deeper than one folder`)
-      : record("CONTRADICTED", finding.code, repo, `claimed ${claimedDeep} nested, oracle counts ${deep.length}`);
-  }
-
   const pathChar = (c) => c !== undefined && /[A-Za-z0-9_.\/-]/.test(c);
   const namesFolder = (text, folder) => {
     for (let at = text.indexOf(`${folder}/`); at !== -1; at = text.indexOf(`${folder}/`, at + 1)) {
@@ -266,12 +257,15 @@ function verifyUnreferencedResource(repo, finding) {
   };
 
   const counted = new Set();
+  const direct = new Set(); // named by SKILL.md itself
+  const viaPage = new Set(); // named by another bundled Markdown page
+  const isPage = (rel) => /\.(md|mdx|markdown)$/i.test(rel);
   const queue = [{ rel: "SKILL.md", text: skillText }];
   while (queue.length) {
     const { rel: from, text } = queue.shift();
     const imported = importsOf(from, text);
     for (const rel of bundled) {
-      if (counted.has(rel)) continue;
+      if (rel === from) continue;
       const base = rel.slice(rel.lastIndexOf("/") + 1);
       const folders = rel.split("/").slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join("/"));
       const named =
@@ -282,10 +276,22 @@ function verifyUnreferencedResource(repo, finding) {
         imported.has(rel.replace(/\/__init__\.py$/, "")) ||
         imported.has(stem(rel).replace(/\/index$/, "") + "/index");
       if (!named) continue;
+      if (from === "SKILL.md") direct.add(rel);
+      else if (isPage(from)) viaPage.add(rel);
+      if (counted.has(rel)) continue;
       counted.add(rel);
       const body = read(repo, `${dir}/${rel}`);
       if (body !== undefined && body.length <= 256 * 1024 && !body.includes("\u0000")) queue.push({ rel, text: body });
     }
+  }
+
+  // The other AGF105: a page SKILL.md does not name, reached through another page.
+  if (finding.data?.chainedReferences !== undefined) {
+    const chained = bundled.filter((rel) => isPage(rel) && !direct.has(rel) && viaPage.has(rel));
+    const claimedChained = Number(finding.data.chainedReferences);
+    return chained.length === claimedChained
+      ? record("CONFIRMED", finding.code, repo, `${claimedChained} page(s) reached only through another page`)
+      : record("CONTRADICTED", finding.code, repo, `claimed ${claimedChained} chained, oracle counts ${chained.length}: ${chained.join(", ")}`);
   }
 
   const unmentioned = bundled.filter((rel) => !counted.has(rel));

@@ -356,7 +356,10 @@ describe("contextDiagnostics", () => {
 // ─── Resources ─────────────────────────────────────────────────────────────
 
 describe("resourceDiagnostics", () => {
-  it("reports a resource nested deeper than the specification expects", () => {
+  it("does not report a file in a nested folder that SKILL.md links directly", () => {
+    // "One level deep" in the specification is about reference chains, not
+    // folders: it allows any files and directories, and Anthropic's guidance
+    // organises references as reference/finance.md.
     const found = resourceDiagnostics(
       configurationOf(
         skill({
@@ -364,10 +367,9 @@ describe("resourceDiagnostics", () => {
           resources: [{ path: "references/api/errors.md", kind: "reference" }],
         }),
       ),
-    ).find((item) => item.data?.deepResources);
+    );
 
-    expect(found?.code).toBe("AGF105");
-    expect(found?.severity).toBe("info");
+    expect(found).toEqual([]);
   });
 
   it("reports a bundled file the body never mentions", () => {
@@ -458,7 +460,11 @@ describe("resourceDiagnostics — following references through bundled files", (
       skill({ body: "Follow [audit.md](audit.md).", resources: resources("audit.md", "surfaces/browser.md") }),
     );
 
-    expect(resourceDiagnostics(configuration, { root: ROOT, fs })).toEqual([]);
+    const found = resourceDiagnostics(configuration, { root: ROOT, fs });
+
+    expect(found.filter((item) => item.data?.unreferenced)).toEqual([]);
+    // It is a chain, though: SKILL.md → audit.md → surfaces/browser.md.
+    expect(found.find((item) => item.data?.chainedReferences)?.data?.chainedReferences).toBe(1);
   });
 
   it("counts a licence file the license field names", () => {
@@ -598,6 +604,58 @@ describe("resourceDiagnostics — following references through bundled files", (
 
     expect(explanation).toContain("notes.md");
     expect(explanation).toContain("extra.md");
+  });
+
+  it("reports a page reached only through another page", () => {
+    const fs = files({ "advanced.md": "See [details](details.md).", "details.md": "The actual information." });
+    const configuration = configurationOf(
+      skill({ body: "See [advanced.md](advanced.md).", resources: resources("advanced.md", "details.md") }),
+    );
+    const chain = resourceDiagnostics(configuration, { root: ROOT, fs }).find((item) => item.data?.chainedReferences);
+
+    expect(chain?.code).toBe("AGF105");
+    expect(chain?.severity).toBe("info");
+    expect(chain?.data?.chainedReferences).toBe(1);
+    expect(chain?.explanation).toContain("details.md (from advanced.md)");
+    expect(chain?.explanation).toContain("Avoid deeply nested reference chains");
+  });
+
+  it("does not report a page SKILL.md also points at", () => {
+    const fs = files({ "advanced.md": "See [details](details.md).", "details.md": "x" });
+    const configuration = configurationOf(
+      skill({ body: "See advanced.md and details.md.", resources: resources("advanced.md", "details.md") }),
+    );
+
+    expect(resourceDiagnostics(configuration, { root: ROOT, fs })).toEqual([]);
+  });
+
+  it("does not report pages in a folder SKILL.md names, whoever links them", () => {
+    const fs = files({ "audit.md": "Read [the browser page](surfaces/browser.md).", "surfaces/browser.md": "x" });
+    const configuration = configurationOf(
+      skill({
+        body: "Follow audit.md, with the page of each surface (`surfaces/`).",
+        resources: resources("audit.md", "surfaces/browser.md"),
+      }),
+    );
+
+    expect(resourceDiagnostics(configuration, { root: ROOT, fs })).toEqual([]);
+  });
+
+  it("does not count a page a script reads as a reference chain", () => {
+    const fs = files({ "scripts/report.mjs": 'const t = read("template.md");', "template.md": "x" });
+    const configuration = configurationOf(
+      skill({ body: "Run scripts/report.mjs.", resources: resources("scripts/report.mjs", "template.md") }),
+    );
+
+    expect(resourceDiagnostics(configuration, { root: ROOT, fs })).toEqual([]);
+  });
+
+  it("reports no chain without a filesystem, since nothing is read", () => {
+    const configuration = configurationOf(
+      skill({ body: "See advanced.md.", resources: resources("advanced.md", "details.md") }),
+    );
+
+    expect(resourceDiagnostics(configuration).find((item) => item.data?.chainedReferences)).toBeUndefined();
   });
 
   it("says what it searched when it followed references", () => {
