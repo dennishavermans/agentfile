@@ -6,6 +6,12 @@ updates:
     directory: "/"
     schedule:
       interval: monthly
+    # Actions are pinned to commit SHAs; Dependabot moves the SHA and the
+    # version comment together. The cooldown keeps a release that turns out to
+    # be compromised from being proposed within days of publication. Security
+    # updates are not delayed by it.
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
@@ -14,6 +20,8 @@ updates:
     directory: "/"
     schedule:
       interval: monthly
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       dev-dependencies:
