@@ -7,7 +7,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [2.10.0] — 2026-12-11
 
 ### Fixed
 
@@ -95,6 +95,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   under `.venv-uv/`; as `Read(.venv-uv/**)`, it was refused. The generic
   message no longer says Claude Code warns about such a rule at startup: on
   2.1.345 it does not.
+- `@agentfile/core` requires zod `^4.6.6` (was `^4.5.2`). 4.6.6 fixes
+  GHSA-mrhx-c7xc-m3w5, memory exhaustion on oversized length-constrained
+  arrays. core's schemas constrain no array's length, so core was not exposed
+  through it; the floor keeps an install from resolving an affected zod.
 
 ## [2.9.2] — 2026-12-08
 
