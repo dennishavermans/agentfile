@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { alwaysLoadedContext, findInstructionOverlap } from "../src/analysis/index.ts";
 import { readRootGitIgnore } from "../src/discovery/gitignore.ts";
@@ -1377,9 +1378,11 @@ describe("checkInstructionImports: a symlinked instruction file", () => {
       "/repo/data/.claude/CLAUDE.md": "Review rules: @REVIEW.md",
     };
     const base = memoryFileSystem(files);
+    // The check joins with node:path, so on Windows the path arrives with backslashes.
     const fs = {
       ...base,
-      realPath: (path: string) => (path === "/repo/data/.claude/CLAUDE.md" ? "/repo/data/AGENTS.md" : path),
+      realPath: (path: string) =>
+        path.replace(/\\/g, "/").endsWith("/repo/data/.claude/CLAUDE.md") ? join(ROOT, "data", "AGENTS.md") : path,
     };
     const { instructions } = discoverClaudeMd(ROOT, scanRepository(ROOT, fs), fs);
     expect(checkInstructionImports(ROOT, instructions, fs)).toEqual([]);
