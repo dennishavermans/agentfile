@@ -6,7 +6,7 @@
  * has no documented way to express something, the adapter does not invent one.
  */
 
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { type Diagnostic, diagnostic } from "../diagnostics/index.js";
 import type { FileSystem } from "../fs/index.js";
 import {
@@ -28,6 +28,7 @@ import {
   stringField,
 } from "../parsers/frontmatter.js";
 import { dirnameOf, normalizePath, ROOT_PATH } from "../paths/index.js";
+import { type GitIgnore, readRootGitIgnore } from "./gitignore.js";
 import { filesNamed, filesUnder, type RepositoryScan } from "./scan.js";
 import {
   basenameOf,
@@ -213,7 +214,8 @@ export function discoverCursorRules(root: string, scan: RepositoryScan, fs: File
     const provenance = provenanceOf(file, "cursor", { origin: originFor(text) });
     result.instructions.push({
       id: nodeId("instruction", provenance, slugify(basenameOf(file))),
-      title: description ?? file,
+      // `||`, not `??`: Helicone's ai-gateway-docs.mdc has `description:` empty.
+      title: description || file,
       body: parsed.body,
       bodyLine: parsed.bodyLine,
       applies,
@@ -377,12 +379,22 @@ function importedConditionally(body: string, target: string): boolean {
  * deliberate pattern — agentfile has no business asserting whether it exists on
  * someone else's machine.
  */
+/** Where `target` lands relative to the real location of a symlinked instruction file, if it is one. */
+function throughSymlink(root: string, file: string, target: string, fs: FileSystem): string | undefined {
+  const real = normalizePath(relative(root, fs.realPath(join(root, file))));
+  if (real === file || real.startsWith("..")) return undefined;
+  const directory = dirnameOf(real);
+  const resolved = normalizePath(directory === ROOT_PATH ? target : `${directory}/${target}`);
+  return resolved.startsWith("..") ? undefined : resolved;
+}
+
 export function checkInstructionImports(
   root: string,
   instructions: readonly Instruction[],
   fs: FileSystem,
 ): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
+  let gitignore: GitIgnore | undefined;
 
   for (const instruction of instructions) {
     for (const target of instruction.imports ?? []) {
@@ -404,6 +416,29 @@ export function checkInstructionImports(
       if (resolved.startsWith("..")) continue;
 
       if (fs.exists(join(root, resolved))) continue;
+
+      // An instruction file that is a symlink has a second reading: relative to
+      // the file it points at. ray's six `python/ray/data/**/.claude/CLAUDE.md`
+      // are links to `../AGENTS.md`, which imports `@REVIEW.md`; REVIEW.md sits
+      // beside AGENTS.md, not inside `.claude/`. Which directory Claude Code
+      // resolves from in that case has not been measured, so an import that is
+      // found from either one is not called broken.
+      const viaLink = throughSymlink(root, instruction.provenance.file, target, fs);
+      if (viaLink !== undefined && fs.exists(join(root, viaLink))) continue;
+
+      // An extensionless target that is not there is prose, not an import.
+      // superset's CLAUDE.md says "prefer Ant Design component wrappers from
+      // @superset-ui/core/components": a package subpath, which the one-slash
+      // scoped-package rule in findImports does not cover. Instruction imports
+      // name files, and every broken import seen in the wild had an extension.
+      if (!/\.[A-Za-z0-9]+$/.test(basenameOf(resolved))) continue;
+
+      // A personal file the repository deliberately does not carry. anki's
+      // `.claude/user.md`, ansible's `CLAUDE.local.md` and langflow's
+      // `.claude/CLAUDE.md` are each excluded by that repository's .gitignore,
+      // so a fresh clone lacking them is the design, not a defect.
+      gitignore ??= readRootGitIgnore(root, fs);
+      if (gitignore.ignores(resolved)) continue;
 
       diagnostics.push({
         code: "AGF004",

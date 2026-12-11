@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { type Diagnostic, diagnostic, type Location } from "../diagnostics/index.js";
 import type { FileSystem } from "../fs/index.js";
 import type { AgentConfiguration, ConfigScope, HookEntry, SettingEntry } from "../ir/index.js";
+import { basenameOf } from "../paths/index.js";
 import { scanArgv, scanExpression, scanSecretValue } from "./patterns.js";
 
 const HOOKS_DOC = "https://code.claude.com/docs/en/hooks";
@@ -235,11 +236,13 @@ function unknownType(hook: HookEntry): Diagnostic[] {
  * quoted chunk threw the path away, leaving nothing to check. bun writes its
  * hooks exactly that way.
  */
-function firstWord(command: string): string {
+function leadingWord(command: string): { word: string; rest: string } {
   let word = "";
   let quote: '"' | "'" | undefined;
+  let index = 0;
 
-  for (const character of command) {
+  for (; index < command.length; index++) {
+    const character = command[index];
     if (quote) {
       if (character === quote) quote = undefined;
       else word += character;
@@ -253,7 +256,57 @@ function firstWord(command: string): string {
     word += character;
   }
 
-  return word;
+  return { word, rest: command.slice(index).trimStart() };
+}
+
+/**
+ * The first shell word that names something to run.
+ *
+ * Leading `NAME=value` words are assignments, not programs. onyx's SessionStart
+ * hook begins `d="$CLAUDE_PROJECT_DIR/.venv/bin"; case "$PATH" in …`, and the
+ * assignment was read as a script path and reported missing. A prefix
+ * assignment (`DEBUG=1 ./scripts/x.sh`) still leads to the script after it.
+ */
+function firstWord(command: string): { word: string; rest: string } {
+  let { word, rest } = leadingWord(command);
+
+  while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) {
+    // `NAME=value;` ends the statement, and what follows is a new command
+    // (here a `case`), which this check has no way to follow reliably.
+    if (word.endsWith(";")) return { word: "", rest: "" };
+    if (!rest) return { word: "", rest: "" };
+    ({ word, rest } = leadingWord(rest));
+  }
+
+  return { word, rest };
+}
+
+/**
+ * Directories a package manager fills on install, which a repository does not commit.
+ *
+ * promptfoo's hook runs `node_modules/.bin/block-no-verify`, and peach's runs
+ * `.venv/Scripts/python.exe scripts/stop_hook.py`. Neither program is in a
+ * fresh clone, and neither is missing: `npm install` and `uv sync` put them
+ * there. For an interpreter installed that way, the file worth checking is
+ * the script it is given.
+ */
+const INSTALLED_DIRECTORIES = new Set(["node_modules", ".venv", "venv", "__pypackages__"]);
+const INTERPRETER = /^(?:python[\d.]*|pythonw|node|bun|deno|ruby|perl|php|bash|sh|zsh|tsx|ts-node)(?:\.exe)?$/i;
+
+function normalizeScript(word: string): string {
+  // Both spellings of the variable, and both are documented. Stripping only the
+  // braced one left `$CLAUDE_PROJECT_DIR/.claude/hooks/x.sh` looking like a
+  // relative path with a directory named `$CLAUDE_PROJECT_DIR`, which reported
+  // a missing script for five hooks across cline, streamlit, prefect and
+  // twenty whose files were all present.
+  return word.replace(/^\$(?:\{CLAUDE_PROJECT_DIR\}|CLAUDE_PROJECT_DIR)\/?/, "").replace(/^\.\//, "");
+}
+
+// Only by directory name. A hook script that .gitignore keeps out of the
+// repository is left to be reported: shared settings pointing at a file no one
+// else has is the defect this check exists for.
+function installedByPackageManager(script: string): boolean {
+  return script.split("/").some((segment) => INSTALLED_DIRECTORIES.has(segment));
 }
 
 function missingScripts(
@@ -272,18 +325,20 @@ function missingScripts(
   // whitespace, and a quote in it is part of the filename rather than a quote.
   // Only shell form needs its first token pulled out.
   let script: string;
+  let rest = "";
   if (isExecForm(hook)) {
     script = command;
   } else {
-    script = firstWord(command);
+    ({ word: script, rest } = firstWord(command));
     if (!script) return [];
   }
-  // Both spellings of the variable, and both are documented. Stripping only the
-  // braced one left `$CLAUDE_PROJECT_DIR/.claude/hooks/x.sh` looking like a
-  // relative path with a directory named `$CLAUDE_PROJECT_DIR`, which reported
-  // a missing script for five hooks across cline, streamlit, prefect and
-  // twenty whose files were all present.
-  script = script.replace(/^\$(?:\{CLAUDE_PROJECT_DIR\}|CLAUDE_PROJECT_DIR)\/?/, "").replace(/^\.\//, "");
+  script = normalizeScript(script);
+
+  if (installedByPackageManager(script)) {
+    if (isExecForm(hook) || !INTERPRETER.test(basenameOf(script)) || !rest) return [];
+    script = normalizeScript(leadingWord(rest).word);
+    if (!script || script.startsWith("-")) return [];
+  }
 
   // Not a relative path inside the repository: nothing to check.
   if (script.startsWith("/") || script.startsWith("~") || !script.includes("/")) return [];

@@ -13,6 +13,7 @@
 
 import { join } from "node:path";
 import { type Diagnostic, diagnostic } from "../diagnostics/index.js";
+import { type GitIgnore, readRootGitIgnore } from "../discovery/gitignore.js";
 import type { FileSystem } from "../fs/index.js";
 import type { AgentConfiguration, SkillEntry } from "../ir/index.js";
 import { basenameOf, normalizePath } from "../paths/index.js";
@@ -44,8 +45,62 @@ function isLocalPath(target: string): boolean {
   // in a real link target unencoded, so this costs nothing.
   if (target.includes("<") || target.includes(">")) return false;
   if (WEB_URL_SHAPE.test(target)) return false;
+  if (isPlaceholder(target)) return false;
   return true;
 }
+
+/**
+ * Words people put in a link target to show where a real one goes.
+ *
+ * pnpm's triage skill and ray's rst-to-myst skill both describe link syntax as
+ * `[text](URL)` and `[text](path)` outside a code span, and both were reported
+ * as links to missing files called `URL` and `path`. Only a bare single word
+ * from this list counts: `docs/url.md` and `path/to/x.md` are still checked.
+ */
+const PLACEHOLDER_WORDS = new Set([
+  "url",
+  "uri",
+  "link",
+  "href",
+  "path",
+  "file",
+  "filename",
+  "filepath",
+  "target",
+  "permalink",
+]);
+
+/**
+ * A target that is a template rather than a location.
+ *
+ * ClickHouse's changelog skill writes the entry shape `[#NNNNN](...)` dozens of
+ * times, and Trilium's documentation skill shows a cross-link as
+ * `(…/Troubleshooting/Reporting%20issues.md)`. An ellipsis cannot be part of a
+ * path anyone meant to follow, so a target containing one is a shape to fill in.
+ *
+ * A target that starts with a variable is resolved by whoever reads it, not
+ * against the skill's folder: humanlayer's no-use-effect skill links
+ * `($SKILLBASE/references/you-might-not-need-an-effect.md)` and tells the agent
+ * to read it. Where the variable points cannot be known here, so the link is
+ * not followed. `{{…}}` and `<…>` templates are read the same way.
+ */
+function isPlaceholder(target: string): boolean {
+  if (target.includes("...") || target.includes("…")) return true;
+  if (/^(?:\$\{?[A-Za-z_]|\{\{|<[^>]*>)/.test(target)) return true;
+  return PLACEHOLDER_WORDS.has(target.toLowerCase());
+}
+
+/**
+ * A link the sentence itself marks as optional.
+ *
+ * storybook's build-it skill: "Attach the media with the
+ * [`github-attachments`](../github-attachments/SKILL.md) skill when you have it."
+ * The sibling skill is installed per developer and the line says so. The same
+ * reading as the import exemption, plus the two phrasings skills use for a
+ * skill that may not be installed. Only the line carrying the link counts.
+ */
+const OPTIONAL_ON_LINE =
+  /\bif\s+(?:it\s+|they\s+|these\s+|any\s+)?(?:exists?|present|available|installed)\b|\b(?:when|if)\s+you\s+have\s+(?:it|them)\b|\boptional\b/i;
 
 /**
  * The body with code removed, and every line still in its original position.
@@ -115,9 +170,17 @@ export function resolveRelative(directory: string, target: string): string | und
  * Both are tried before a link is called broken. Reporting the Markdown
  * reading as missing while the file sits at the root is a false error on
  * configuration that works, which is worse than saying nothing.
+ *
+ * `./packages/remotion-media` has both readings too: remotion's add-sfx skill
+ * means the package at the repository root. Measured on Claude Code 2.1.345
+ * with Haiku 5.5 and Sonnet 5.5: given a skill linking
+ * `./packages/media/README.md`, the agent read the root file in 4 of 4 runs
+ * when only the root had one, and in 4 of 4 runs when both places did; with
+ * only the skill's copy, it found that one. Only `../` is tied to the skill's
+ * folder, since from the root it would leave the repository.
  */
 function candidatePaths(directory: string, target: string): string[] {
-  const explicitlyRelative = target.startsWith("./") || target.startsWith("../");
+  const explicitlyRelative = target.startsWith("../");
   const paths = [resolveRelative(directory, target)];
   if (!explicitlyRelative) paths.push(resolveRelative("", target));
 
@@ -127,21 +190,38 @@ function candidatePaths(directory: string, target: string): string[] {
 interface BodyLink {
   target: string;
   line: number;
+  /** The source line, code spans removed, for reading the sentence around the link. */
+  text: string;
 }
 
-/** Markdown links in a body, with the line each sits on. */
+/**
+ * Markdown links in a body, with the line each sits on in the real file.
+ *
+ * The body starts after the frontmatter, so its first line is not line 1 of
+ * the file. Counting from 1 put nx's `../nx-generate/SKILL.md` on line 6 when
+ * it sits on line 10.
+ */
 function bodyLinks(skill: SkillEntry): BodyLink[] {
   const lines = withoutCode(skill.body);
-  const startLine = 1;
+  const startLine = skill.bodyLine ?? 1;
   const links: BodyLink[] = [];
 
   for (let offset = 0; offset < lines.length; offset++) {
     for (const match of lines[offset].matchAll(/\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
-      links.push({ target: match[1].trim(), line: startLine + offset });
+      links.push({ target: match[1].trim(), line: startLine + offset, text: lines[offset] });
     }
   }
 
   return links;
+}
+
+/** A link target with percent-escapes decoded, or as written when it is not valid encoding. */
+function decoded(target: string): string {
+  try {
+    return decodeURIComponent(target);
+  } catch {
+    return target;
+  }
 }
 
 /**
@@ -184,20 +264,31 @@ export function checkSkillReferences(
     return options.fs.exists(join(options.root, path));
   };
 
+  let gitignore: GitIgnore | undefined;
+  const ignored = (path: string): boolean => {
+    if (!options) return false;
+    gitignore ??= readRootGitIgnore(options.root, options.fs);
+    return gitignore.ignores(path);
+  };
+
   for (const skill of configuration.skills) {
     const directory = skill.directory;
     if (!directory) continue;
 
     for (const link of bodyLinks(skill)) {
       if (!isLocalPath(link.target)) continue;
+      if (OPTIONAL_ON_LINE.test(link.text)) continue;
 
-      // Strip a fragment: `references/api.md#errors` points at the file.
-      const target = link.target.split("#")[0];
+      // Strip a fragment: `references/api.md#errors` points at the file. A
+      // Markdown link spells a space as %20, and the file on disk has a space.
+      const target = decoded(link.target.split("#")[0]);
       if (!target) continue;
 
       const candidates = candidatePaths(directory, target);
       if (!candidates.length) continue; // escapes the root; not ours to check
       if (candidates.some(exists)) continue;
+      // A file the repository deliberately does not commit cannot be proven missing.
+      if (candidates.some(ignored)) continue;
 
       const resolved = candidates[0];
       const where =

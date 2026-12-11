@@ -30,7 +30,7 @@ import {
   parseAgentFrontmatter,
   stringField,
 } from "../parsers/frontmatter.js";
-import { dirnameOf, ROOT_PATH } from "../paths/index.js";
+import { basenameOf, dirnameOf, ROOT_PATH } from "../paths/index.js";
 import { filesUnder, type RepositoryScan } from "./scan.js";
 import { governedDirectory, provenanceOf } from "./shared.js";
 
@@ -105,6 +105,15 @@ export function discoverSkills(root: string, scan: RepositoryScan, fs: FileSyste
   const directories = SKILL_DIRECTORIES.map((entry) => entry.directory);
 
   for (const file of filesUnder(scan, directories, "SKILL.md")) {
+    // A skill is a folder. A SKILL.md lying directly in `.claude/skills` is not
+    // loaded by Claude Code (measured on 2.1.345), so it is not a skill here
+    // either; unloadedSkillFileDiagnostics reports it. Other platforms' skills
+    // roots are left as they were, because that case was not measured there.
+    const parent = dirnameOf(file);
+    if (parent === ".claude/skills" || parent.endsWith("/.claude/skills")) continue;
+    // `filesUnder` matches on a suffix, so `MYSKILL.md` would otherwise count.
+    if (basenameOf(file) !== "SKILL.md") continue;
+
     let text: string;
     try {
       text = fs.readFile(join(root, file));

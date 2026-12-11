@@ -9,6 +9,7 @@
  */
 
 import { type Diagnostic, diagnostic, type Location } from "../diagnostics/index.js";
+import { governedDirectory } from "../discovery/shared.js";
 import type { AgentConfiguration, SkillEntry } from "../ir/index.js";
 import { basenameOf } from "../paths/index.js";
 import { checkName, describeNameProblem, MAX_COMPATIBILITY_LENGTH, MAX_DESCRIPTION_LENGTH } from "./spec.js";
@@ -162,6 +163,13 @@ function checkConstraints(skill: SkillEntry): Diagnostic[] {
  * question arises and there is nothing for a reader to decide. If those copies
  * later drift apart, that is a real problem and AGF305 is the check that
  * reports it.
+ *
+ * Only within one scope, too. A nested skills directory serves its own subtree,
+ * so a same-named skill there is a local variant rather than a rival: fleet's
+ * `cmd/fleetctl/fleetctl/templates/new/.claude/skills/fleet-gitops` is the
+ * template `fleetctl new` copies into a fresh project, and vscode's
+ * `extensions/copilot/.agents/skills/launch` belongs to the Copilot extension's
+ * own workspace. Both were reported as collisions with the root skill.
  */
 function checkDuplicateNames(skills: readonly SkillEntry[]): Diagnostic[] {
   const byName = new Map<string, SkillEntry[]>();
@@ -169,7 +177,7 @@ function checkDuplicateNames(skills: readonly SkillEntry[]): Diagnostic[] {
   for (const skill of skills) {
     const name = skill.name.trim();
     if (!name) continue;
-    const key = `${skill.provenance.platform}\u0000${name}`;
+    const key = `${skill.provenance.platform}\u0000${governedDirectory(skill.provenance.file)}\u0000${name}`;
     const group = byName.get(key);
     if (group) group.push(skill);
     else byName.set(key, [skill]);
@@ -179,7 +187,7 @@ function checkDuplicateNames(skills: readonly SkillEntry[]): Diagnostic[] {
 
   for (const [key, group] of byName) {
     if (group.length < 2) continue;
-    const name = key.slice(key.indexOf("\u0000") + 1);
+    const name = key.slice(key.lastIndexOf("\u0000") + 1);
 
     const [first, ...rest] = group;
     diagnostics.push(

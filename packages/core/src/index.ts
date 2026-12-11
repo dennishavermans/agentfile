@@ -429,6 +429,7 @@ export {
   repositoryResolutionDiagnostics,
   resolveForPath,
   SCOPE_RANK,
+  unloadedSkillFileDiagnostics,
   unreachableDiagnostics,
   verdictAt,
 } from "./resolver/index.js";

@@ -1496,3 +1496,130 @@ describe("auditConfiguration", () => {
     expect(NO_FINDINGS_CAVEAT).toContain("not a statement that the configuration is safe");
   });
 });
+
+// ─── Precision fixes from the December 2026 repository hunt ────────────────
+//
+// Each string is the exact line agentfile reported in a real repository.
+
+describe("eval-of-variable: eval in command position only", () => {
+  const evals = (line: string) => scanText(line).filter((match) => match.pattern.id === "eval-of-variable");
+
+  it("ignores eval as another program's subcommand or as a word in a message", () => {
+    // lobehub agent-testing-bot and run-eval-harbor.
+    expect(evals(`  agent-browser --cdp "$CDP_PORT" eval -b "$(printf '%s' "$js" | base64)" 2>/dev/null`)).toEqual([]);
+    expect(evals(`  printf 'FAIL target eval repository does not exist: %s\\n' "$HARBOR_REPO" >&2`)).toEqual([]);
+    expect(
+      evals(
+        `[[ -f "$ENV_FILE" ]] || { printf 'Missing %s; run the eval bootstrap script first.\\n' "$ENV_FILE" >&2; exit 1; }`,
+      ),
+    ).toEqual([]);
+  });
+
+  it("leaves getopt's documented eval set -- idiom alone", () => {
+    // TensorRT-LLM exec-slurm-compile/scripts/enroot-import.
+    expect(evals('eval set -- "${temp_args}"')).toEqual([]);
+  });
+
+  it("still reports eval of a variable at the start of a command", () => {
+    // TensorRT-LLM slurm_run_custom.sh, and next.js's bench script, which keeps its finding.
+    expect(evals('    eval "export $CUSTOM_ENV"')).toHaveLength(1);
+    expect(evals('eval "VER_$arm=$V"')).toHaveLength(1);
+    expect(evals('if eval "$CHECK"; then echo ok; fi')).toHaveLength(1);
+    expect(evals('build && eval "$NEXT"')).toHaveLength(1);
+  });
+});
+
+describe("hardcoded-credential: values that say they are placeholders", () => {
+  const credentials = (line: string) => scanText(line).filter((match) => match.pattern.id === "hardcoded-credential");
+
+  it("does not report a test value that names itself", () => {
+    // fleet, lobehub, netdata and OpenHands skill test files.
+    for (const line of [
+      '        secret = "wk+s3cr3t/value=="',
+      'SECRET="regression-secret-$$"',
+      '    CODACY_TOKEN="test-codacy-secret"',
+      '      env: { QA_VAULT_TOKEN: "qa-vault-secret-000", QA_NODE: "**********" },',
+      "aws_access_key_id = AKIAIOSFODNN7EXAMPLE",
+      '    llm: { api_key: "never-project-me" },',
+    ]) {
+      expect(credentials(line)).toEqual([]);
+    }
+  });
+
+  it("still reports a value that looks random", () => {
+    expect(credentials('password = "Zx81kq0Pw4mN2tR7"')).toHaveLength(1);
+    expect(credentials("aws_access_key_id = AKIAZZ3QW7RS2KLMN4PQ")).toHaveLength(1);
+  });
+});
+
+describe("hooks: a command that starts with an assignment", () => {
+  const missing = (command: string) =>
+    auditHooks(configurationWith({ hooks: [hook({ event: "SessionStart", matcher: undefined, command })] }), {
+      files: [],
+    }).filter((finding) => finding.code === "AGF004");
+
+  it("does not read the assignment as a script path", () => {
+    // onyx's SessionStart hook, verbatim.
+    const command =
+      'd="$CLAUDE_PROJECT_DIR/.venv/bin"; case "$PATH" in "$d:"*|"$d") ;; *) [ -n "$CLAUDE_ENV_FILE" ] && printf \'IFS= read -r PATH <<%s__ONYX_PATH_EOF__\\n%s\\n__ONYX_PATH_EOF__\\nexport PATH\\n\' \'\\\' "$d${PATH:+:$PATH}" >> "$CLAUDE_ENV_FILE" || true ;; esac';
+    expect(missing(command)).toEqual([]);
+  });
+
+  it("still checks the script after a prefix assignment", () => {
+    expect(missing("DEBUG=1 ./scripts/guard.sh")).toHaveLength(1);
+  });
+});
+
+describe("AGF506: a rule written Tool: pattern", () => {
+  it("names the rule that was meant, and claims no startup warning", () => {
+    // glances .claude/settings.json, all nine deny entries have this shape.
+    const [found] = auditPermissions(configurationWith({ permissions: [rule("deny", "Read: .venv-uv/**")] }));
+    expect(found.code).toBe("AGF506");
+    expect(found.message).toContain("Read(.venv-uv/**)");
+    expect(found.suggestion).toBe("Write it as Read(.venv-uv/**).");
+    expect(found.data?.problem).toBe("colon-form");
+    expect(found.explanation).not.toContain("warns");
+  });
+
+  it("keeps the comment reading for a // line in a permissions array", () => {
+    const [found] = auditPermissions(configurationWith({ permissions: [rule("allow", "// ─── Git ───")] }));
+    expect(found.data?.problem).toBe("impossible-tool-name");
+  });
+});
+
+describe("AGF505: a byte order mark", () => {
+  it("does not report U+FEFF as the first character of a file", () => {
+    // comet-ml/opik .github/copilot-instructions.md.
+    const body = "\uFEFF# Copilot Code Review Instructions\n\nReview carefully.\n";
+    const found = auditInstructionText(configurationWith({ instructions: [instruction(body)] }));
+    expect(found.filter((finding) => finding.message.includes("invisible"))).toEqual([]);
+  });
+
+  it("still reports U+FEFF anywhere else", () => {
+    const body = "# Title\n\nReview\uFEFF carefully.\n";
+    const found = auditInstructionText(configurationWith({ instructions: [instruction(body)] }));
+    expect(found.filter((finding) => finding.message.includes("invisible"))).toHaveLength(1);
+  });
+});
+
+describe("hooks: programs a package manager installs", () => {
+  const missing = (command: string, files: string[] = []) =>
+    auditHooks(configurationWith({ hooks: [hook({ command })] }), { files }).filter(
+      (finding) => finding.code === "AGF004",
+    );
+
+  it("does not report a binary under node_modules (promptfoo)", () => {
+    expect(missing("node_modules/.bin/block-no-verify")).toEqual([]);
+  });
+
+  it("checks the script a virtualenv interpreter runs, not the interpreter (peach)", () => {
+    const command = ".venv/Scripts/python.exe scripts/stop_hook.py";
+    expect(missing(command, ["scripts/stop_hook.py"])).toEqual([]);
+    const [found] = missing(command);
+    expect(found.data?.script).toBe("scripts/stop_hook.py");
+  });
+
+  it("still reports a missing script that is not under an install directory", () => {
+    expect(missing(".claude/hooks/guard.sh")).toHaveLength(1);
+  });
+});

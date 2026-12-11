@@ -95,6 +95,35 @@ function assignsOnlyAnExpansion(line: string): boolean {
 }
 
 /**
+ * A credential assignment whose value says it is not a real credential.
+ *
+ * Four skill test files were reported at error severity: fleet's
+ * `secret = "wk+s3cr3t/value=="`, lobehub's `SECRET="regression-secret-$$"`,
+ * netdata's `CODACY_TOKEN="test-codacy-secret"` and OpenHands'
+ * `QA_VAULT_TOKEN: "qa-vault-secret-000"`. A real secret is random; it does not
+ * spell out "secret", "test" or "example". AWS's own documentation key,
+ * `AKIAIOSFODNN7EXAMPLE`, is covered by the same reading.
+ *
+ * Matched against the value only, so `api_key = "sk-…"` next to a comment
+ * saying "test" keeps its finding.
+ *
+ * A value that is a phrase in plain lowercase words is read the same way:
+ * OpenHands' test asserts that `api_key: "never-project-me"` is never shown.
+ * A generated key or token has digits, capitals or symbols in it. A diceware
+ * passphrase would also be skipped; that is the price of not calling every
+ * test fixture a leak.
+ */
+const PLACEHOLDER_VALUE =
+  /test|fake|dummy|example|sample|placeholder|mock|regression|changeme|change[-_]me|secret|s3cr3t|redacted|xxxx|your[-_ ]|not[-_]?a[-_]?real/i;
+
+function namesItselfAPlaceholder(line: string): boolean {
+  const assigned = line.match(/(?:secret|token|password|passwd|api[_-]?key)\s*[:=]\s*(["'])([^"'\n]{12,})\1/i);
+  if (assigned) return PLACEHOLDER_VALUE.test(assigned[2]) || /^[a-z]+(?:[-_ ][a-z]+)+$/.test(assigned[2]);
+  const awsKey = line.match(/\bAKIA[0-9A-Z]{16}\b/);
+  return awsKey ? /EXAMPLE/.test(awsKey[0]) : false;
+}
+
+/**
  * The pattern set.
  *
  * Deliberately small and specific. A large fuzzy set produces findings a
@@ -120,7 +149,14 @@ export const RISK_PATTERNS: readonly RiskPattern[] = [
   },
   {
     id: "eval-of-variable",
-    pattern: /\beval\b[^\n]*\$\{?[A-Za-z_]/,
+    // `eval` in command position only. lobehub's skills were reported for
+    // `agent-browser … eval -b "$js"` (a subcommand of another program) and for
+    // `printf 'FAIL target eval repository …' "$HARBOR_REPO"` (a word in a
+    // message). getopt's documented idiom, `eval set -- "$TEMP"`, re-reads
+    // output getopt quoted for exactly that purpose and is left alone.
+    // next.js's `eval "VER_$arm=$V"` keeps its finding.
+    pattern:
+      /(?:^|[;&|({`]|\$\(|\b(?:then|do|else|if|while|until)\s)\s*eval(?:\s+(?!set\s+--)|\s*\()[^\n]*\$\{?[A-Za-z_]/,
     requires: "shell",
     severity: "error",
     title: "evaluates a variable as a command",
@@ -141,7 +177,7 @@ export const RISK_PATTERNS: readonly RiskPattern[] = [
     severity: "error",
     title: "contains what looks like a credential",
     why: "A literal credential in a committed file is disclosed to everyone with repository access. This pattern also matches placeholders, so confirm before rotating anything.",
-    exempt: assignsOnlyAnExpansion,
+    exempt: (line) => assignsOnlyAnExpansion(line) || namesItselfAPlaceholder(line),
   },
   {
     id: "recursive-force-delete",

@@ -252,6 +252,20 @@ const CASES: Case[] = [
     broken: { [`${ROOT}/.claude/skills/deploy/SKILL.md`]: "---\nname: deploy\n---\n\nRun the deploy.\n" },
     fixed: { [`${ROOT}/.claude/skills/deploy/SKILL.md`]: SKILL("Run the deploy.") },
   },
+  {
+    // glances: seventeen skills saved this way, none of which Claude Code loads.
+    defect: "a skill saved as a loose file in .claude/skills, which Claude Code never loads",
+    code: "AGF303",
+    broken: { [`${ROOT}/.claude/skills/deploy.md`]: SKILL("Run the deploy.") },
+    fixed: { [`${ROOT}/.claude/skills/deploy/SKILL.md`]: SKILL("Run the deploy.") },
+  },
+  {
+    // glances: nine deny entries in this shape, and a read of .venv-uv/ went through.
+    defect: "a deny rule written Tool: pattern, which denies nothing",
+    code: "AGF506",
+    broken: { [`${ROOT}/.claude/settings.json`]: JSON.stringify({ permissions: { deny: ["Read: .venv-uv/**"] } }) },
+    fixed: { [`${ROOT}/.claude/settings.json`]: JSON.stringify({ permissions: { deny: ["Read(.venv-uv/**)"] } }) },
+  },
 ];
 
 describe("planted defects are found", () => {

@@ -800,16 +800,27 @@ describe("checkSkillReferences", () => {
     expect(found.explanation).toContain("relative to the repository root");
   });
 
-  // `./` is a statement about where the file is, so a root-level file of the
-  // same name is a different file and does not answer the link.
-  it("does not rescue an explicitly relative link with a root-level file", () => {
-    const [found] = checkSkillReferences(configurationOf(skill({ body: "See [notes](./services/api.md)." })), [
+  // Measured on Claude Code 2.1.345 with Haiku 5.5 and Sonnet 5.5, Read and
+  // Skill as the only tools: a skill linking `./packages/media/README.md` had
+  // the agent read the root file in 4 of 4 runs when only the root had it, and
+  // in 4 of 4 runs when both places had one. `./` is read from the root first.
+  it("accepts a ./ link that resolves from the repository root", () => {
+    expect(
+      checkSkillReferences(configurationOf(skill({ body: "See [notes](./services/api.md)." })), [
+        ".claude/skills/deploy/SKILL.md",
+        "services/api.md",
+      ]),
+    ).toEqual([]);
+  });
+
+  it("does not rescue a ../ link with a root-level file", () => {
+    const [found] = checkSkillReferences(configurationOf(skill({ body: "See [notes](../shared/api.md)." })), [
       ".claude/skills/deploy/SKILL.md",
-      "services/api.md",
+      "shared/api.md",
     ]);
 
     expect(found.code).toBe("AGF004");
-    expect(found.data?.checked).toBe(".claude/skills/deploy/services/api.md");
+    expect(found.data?.checked).toBe(".claude/skills/shared/api.md");
   });
 });
 
@@ -987,5 +998,100 @@ describe("analyzeSkillQuality", () => {
     );
 
     expect(codes).toEqual(new Set(["AGF103", "AGF104", "AGF105", "AGF106"]));
+  });
+});
+
+// ─── Precision fixes from the December 2026 repository hunt ────────────────
+//
+// Every body below is the exact text that was reported in a real repository
+// and checked by hand: each was a working link, an illustration, or an
+// optional skill, never a missing file.
+
+describe("checkSkillReferences: templates, encodings and optional links", () => {
+  const files = [".claude/skills/deploy/SKILL.md"];
+
+  it("does not follow a link whose target is an ellipsis placeholder", () => {
+    // ClickHouse edit-changelog and Trilium writing-documentation.
+    const bodies = [
+      "Restore the attribution, `x` [#NNNNN](...) ([Author](...)) per PR.",
+      'Issues go to "[report the issue](…/Troubleshooting/Reporting%20issues.md)".',
+    ];
+    for (const body of bodies) expect(checkSkillReferences(configurationOf(skill({ body })), files)).toEqual([]);
+  });
+
+  it("does not follow a link whose target is a placeholder word", () => {
+    // pnpm triage and ray rst-to-myst describe link syntax this way.
+    for (const body of ["Post the result as [the run](URL).", "Cross-reference with [label](path)."]) {
+      expect(checkSkillReferences(configurationOf(skill({ body })), files)).toEqual([]);
+    }
+  });
+
+  it("does not follow a link that starts with a variable", () => {
+    // humanlayer no-use-effect, line 15.
+    const body =
+      "This skill is dervied from the  React docs: [You Might Not Need an Effect]($SKILLBASE/references/you-might-not-need-an-effect.md).";
+    expect(checkSkillReferences(configurationOf(skill({ body })), files)).toEqual([]);
+  });
+
+  it("still checks a real path that merely contains a placeholder word", () => {
+    const found = checkSkillReferences(configurationOf(skill({ body: "See [the path docs](path/to/x.md)." })), files);
+    expect(found).toHaveLength(1);
+  });
+
+  it("decodes a percent-escaped space before looking for the file", () => {
+    expect(
+      checkSkillReferences(configurationOf(skill({ body: "See [issues](references/Reporting%20issues.md)." })), [
+        ...files,
+        ".claude/skills/deploy/references/Reporting issues.md",
+      ]),
+    ).toEqual([]);
+  });
+
+  it("does not report a link to a skill the sentence says may not be installed", () => {
+    // storybook build-it, line 40.
+    const body =
+      "Use the tools that work on your system, for example the [`record-video`](../record-video/SKILL.md) skill or headless Playwright. Attach the media with the [`github-attachments`](../github-attachments/SKILL.md) skill when you have it.";
+    expect(checkSkillReferences(configurationOf(skill({ body })), files)).toEqual([]);
+  });
+
+  it("still reports the same link without the optional wording", () => {
+    const body = "Attach the media with the [`github-attachments`](../github-attachments/SKILL.md) skill.";
+    expect(checkSkillReferences(configurationOf(skill({ body })), files)).toHaveLength(1);
+  });
+
+  it("reports the line in the file, counting the frontmatter", () => {
+    // nx run-nx-generator: the link is on line 10 and was reported on line 6.
+    const entry = { ...skill({ body: "\n\n\nRead [nx-generate](../nx-generate/SKILL.md) first." }), bodyLine: 7 };
+    const [found] = checkSkillReferences(configurationOf(entry), files);
+    expect(found.location?.line).toBe(10);
+  });
+
+  it("does not report a link to a file the repository's .gitignore excludes", () => {
+    const body = "Read [your notes](../../local-notes.md) first.";
+    const fs = memoryFileSystem({ "/repo/.gitignore": ".claude/local-notes.md\n" });
+    expect(checkSkillReferences(configurationOf(skill({ body })), files, { root: ROOT, fs })).toEqual([]);
+    const plain = memoryFileSystem({ "/repo/.gitignore": "node_modules\n" });
+    expect(checkSkillReferences(configurationOf(skill({ body })), files, { root: ROOT, fs: plain })).toHaveLength(1);
+  });
+});
+
+describe("validateSkills: duplicate names in different scopes", () => {
+  const collisions = (...skills: SkillEntry[]) =>
+    validateSkills(configurationOf(...skills)).filter((found) => found.message.includes("skills are named"));
+
+  it("does not compare a root skill with a same-named one serving a subtree", () => {
+    // fleet: the root skill and the template `fleetctl new` copies into a new project.
+    const root = skill({ name: "fleet-gitops" });
+    const template = skill({
+      name: "fleet-gitops",
+      directory: "cmd/fleetctl/fleetctl/templates/new/.claude/skills/fleet-gitops",
+    });
+    expect(collisions(root, template)).toEqual([]);
+  });
+
+  it("still reports two skills with one name in the same scope", () => {
+    const first = skill({ name: "launch", directory: ".claude/skills/launch" });
+    const second = skill({ name: "launch", directory: ".claude/skills/launch-old" });
+    expect(collisions(first, second)).toHaveLength(1);
   });
 });
