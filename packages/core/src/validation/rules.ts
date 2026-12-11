@@ -21,6 +21,7 @@ import { compatibilityDiagnostics, instructionSizeDiagnostics } from "../capabil
 import {
   ignoredRuleFileDiagnostics,
   repositoryResolutionDiagnostics,
+  unloadedSkillFileDiagnostics,
   unreachableDiagnostics,
 } from "../resolver/index.js";
 import { auditHooks, auditInstructionText, auditMcpServers, auditPermissions } from "../security/index.js";
@@ -75,6 +76,7 @@ const unreachableConfiguration: Rule = {
         }),
         // Not a glob, but the same outcome: a rule that is never loaded.
         ...ignoredRuleFileDiagnostics(context.files),
+        ...unloadedSkillFileDiagnostics(context.files, context.configuration),
       ],
     };
   },

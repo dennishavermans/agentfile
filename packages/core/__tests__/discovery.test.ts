@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { alwaysLoadedContext, findInstructionOverlap } from "../src/analysis/index.ts";
+import { readRootGitIgnore } from "../src/discovery/gitignore.ts";
 import {
   checkInstructionImports,
   DEFAULT_IGNORED_DIRECTORIES,
@@ -1261,5 +1262,156 @@ describe("symlinked instruction files", () => {
     const result = discover({ root: ROOT, fs });
     const agents = result.configuration.instructions.find((entry) => entry.provenance.file === "AGENTS.md");
     expect(agents?.provenance.realFile).toBeUndefined();
+  });
+});
+
+// ─── Precision fixes from the December 2026 repository hunt ────────────────
+
+describe("checkInstructionImports: personal files and prose", () => {
+  it("does not report an import of a file the root .gitignore excludes", () => {
+    // anki CLAUDE.md line 123, with anki's own .gitignore line 22.
+    const { fs, scan } = scanOf({
+      "/repo/CLAUDE.md": "See @.claude/user.md",
+      "/repo/.gitignore": "target\n.claude/user.md\n",
+    });
+    const { instructions } = discoverClaudeMd(ROOT, scan, fs);
+    expect(checkInstructionImports(ROOT, instructions, fs)).toEqual([]);
+  });
+
+  it("still reports it when the .gitignore does not exclude it", () => {
+    const { fs, scan } = scanOf({ "/repo/CLAUDE.md": "See @.claude/user.md", "/repo/.gitignore": "target\n" });
+    const { instructions } = discoverClaudeMd(ROOT, scan, fs);
+    expect(checkInstructionImports(ROOT, instructions, fs)).toHaveLength(1);
+  });
+
+  it("does not take a negated .gitignore entry as an exclusion", () => {
+    const { fs, scan } = scanOf({
+      "/repo/CLAUDE.md": "See @.claude/user.md",
+      "/repo/.gitignore": ".claude/*\n!.claude/user.md\n",
+    });
+    const { instructions } = discoverClaudeMd(ROOT, scan, fs);
+    expect(checkInstructionImports(ROOT, instructions, fs)).toHaveLength(1);
+  });
+
+  it("does not read a package subpath in prose as a missing import", () => {
+    // superset CLAUDE.md line 40.
+    const { fs, scan } = scanOf({
+      "/repo/CLAUDE.md":
+        "- **Use @superset-ui/core** - Don't import Ant Design directly, prefer Ant Design component wrappers from @superset-ui/core/components",
+    });
+    const { instructions } = discoverClaudeMd(ROOT, scan, fs);
+    expect(checkInstructionImports(ROOT, instructions, fs)).toEqual([]);
+  });
+
+  it("still reports a missing import that names a file", () => {
+    const { fs, scan } = scanOf({ "/repo/sub/CLAUDE.md": "The checks are in REVIEW.md.\n\n@REVIEW.md" });
+    const { instructions } = discoverClaudeMd(ROOT, scan, fs);
+    const found = checkInstructionImports(ROOT, instructions, fs);
+    expect(found).toHaveLength(1);
+    expect(found[0].message).toContain("REVIEW.md");
+  });
+});
+
+describe("discoverSkills: a SKILL.md outside a skill folder", () => {
+  it("does not take .claude/skills/SKILL.md for a skill, since Claude Code does not load it", () => {
+    const frontmatter = "---\nname: billing\ndescription: Billing work.\n---\n\nBody.\n";
+    const { fs, scan } = scanOf({
+      "/repo/.claude/skills/SKILL.md": frontmatter,
+      "/repo/.claude/skills/billing/SKILL.md": frontmatter,
+      "/repo/.claude/skills/notes/MYSKILL.md": frontmatter,
+    });
+    const found = discoverSkills(ROOT, scan, fs);
+    expect(found.skills.map((entry) => entry.provenance.file)).toEqual([".claude/skills/billing/SKILL.md"]);
+  });
+});
+
+describe("readRootGitIgnore: the cases git was asked about", () => {
+  // Each expectation is what `git check-ignore --no-index` answered in the
+  // repository named, with that repository's .gitignore lines.
+  const ignoreOf = (files: Record<string, string>) => readRootGitIgnore(ROOT, memoryFileSystem(files));
+
+  it("does not let a directory pattern match a file one level up (trpc)", () => {
+    const gitignore = ignoreOf({ "/repo/.gitignore": "packages/*/*/\n!packages/*/src/\n" });
+    expect(gitignore.ignores("packages/client/vitest.config.ts")).toBe(false);
+    expect(gitignore.ignores("packages/client/dist/index.js")).toBe(true);
+    expect(gitignore.ignores("packages/client/src/index.ts")).toBe(false);
+  });
+
+  it("honours a negation in a nested .gitignore (ClickHouse tests/.gitignore)", () => {
+    const gitignore = ignoreOf({ "/repo/.gitignore": "*.lib\n", "/repo/tests/.gitignore": "!*.lib\n" });
+    expect(gitignore.ignores("tests/queries/0_stateless/replication.lib")).toBe(false);
+    expect(gitignore.ignores("src/replication.lib")).toBe(true);
+  });
+
+  it("reads a nested .gitignore relative to its own directory (netdata)", () => {
+    const gitignore = ignoreOf({
+      "/repo/.gitignore": "build/\n",
+      "/repo/src/crates/netflow-plugin/.gitignore": "!src/query/grouping/build/**\n",
+    });
+    expect(gitignore.ignores("src/crates/netflow-plugin/src/query/grouping/build/rank.rs")).toBe(false);
+    expect(gitignore.ignores("build/out.o")).toBe(true);
+  });
+
+  it("treats dir/** as covering the directory, and dir/**/ as covering only its subdirectories (TensorRT-LLM)", () => {
+    const generated = ignoreOf({ "/repo/.gitignore": "ingestion/src/metadata/generated/**\n" });
+    expect(generated.ignores("ingestion/src/metadata/generated", { directory: true })).toBe(true);
+    expect(generated.ignores("ingestion/src/metadata/generated")).toBe(false);
+
+    const models = ignoreOf({ "/repo/cpp/tests/resources/.gitignore": "models/**/\n" });
+    expect(models.ignores("cpp/tests/resources/models/agentfile-probe.md")).toBe(false);
+    expect(models.ignores("cpp/tests/resources/models/gpt/weights.bin")).toBe(true);
+  });
+
+  it("ignores nothing without a .gitignore", () => {
+    expect(ignoreOf({ "/repo/AGENTS.md": "x" }).ignores("anything.md")).toBe(false);
+  });
+});
+
+describe("checkInstructionImports: a symlinked instruction file", () => {
+  // ray: python/ray/data/_internal/datasource/.claude/CLAUDE.md -> ../AGENTS.md,
+  // and AGENTS.md imports @REVIEW.md, which sits beside AGENTS.md.
+  it("does not report an import found relative to the file the link points at", () => {
+    const files = {
+      "/repo/data/AGENTS.md": "Review rules: @REVIEW.md",
+      "/repo/data/REVIEW.md": "Checks.",
+      "/repo/data/.claude/CLAUDE.md": "Review rules: @REVIEW.md",
+    };
+    const base = memoryFileSystem(files);
+    const fs = {
+      ...base,
+      realPath: (path: string) => (path === "/repo/data/.claude/CLAUDE.md" ? "/repo/data/AGENTS.md" : path),
+    };
+    const { instructions } = discoverClaudeMd(ROOT, scanRepository(ROOT, fs), fs);
+    expect(checkInstructionImports(ROOT, instructions, fs)).toEqual([]);
+  });
+
+  it("still reports it when the file is not a link", () => {
+    const fs = memoryFileSystem({
+      "/repo/data/REVIEW.md": "Checks.",
+      "/repo/data/.claude/CLAUDE.md": "Review rules: @REVIEW.md",
+    });
+    const { instructions } = discoverClaudeMd(ROOT, scanRepository(ROOT, fs), fs);
+    expect(checkInstructionImports(ROOT, instructions, fs)).toHaveLength(1);
+  });
+});
+
+describe("discovery: frontmatter that only the lenient reader can read", () => {
+  it("strips the quotes from a quoted paths value in a .claude/rules file (OpenMetadata)", () => {
+    const { fs, scan } = scanOf({
+      "/repo/.claude/rules/frontend-styling.md":
+        '---\ndescription: Frontend styling — Tailwind tw: prefix, design tokens\npaths: "ui/**/*.{ts,tsx,less,css}"\n---\n\n# Styling\n',
+      "/repo/ui/src/App.tsx": "",
+    });
+    const [rule] = discoverClaudeRules(ROOT, scan, fs).instructions;
+    expect(rule.applies).toEqual({ kind: "paths", patterns: ["ui/**/*.{ts,tsx,less,css}"] });
+  });
+
+  it("labels a Cursor rule with an empty description by its file (Helicone)", () => {
+    const { fs, scan } = scanOf({
+      "/repo/.cursor/rules/ai-gateway-docs.mdc":
+        "---\ndescription:\nglobs: docs/ai-gateway/*\nalwaysApply: false\n---\n\nDocs.\n",
+    });
+    const [rule] = discoverCursorRules(ROOT, scan, fs).instructions;
+    expect(rule.title).toBe(".cursor/rules/ai-gateway-docs.mdc");
   });
 });

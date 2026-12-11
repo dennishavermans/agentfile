@@ -865,6 +865,50 @@ function programWildcard(rule: PermissionRule): Diagnostic[] {
 }
 
 /**
+ * AGF506 for a rule written `Tool: pattern` instead of `Tool(pattern)`.
+ *
+ * glances denies nine paths as `"Read: .venv-uv/**"`, `"Read: .git/**"` and so
+ * on. Claude Code reads each entry as a tool named `Read: .venv-uv/**`, which
+ * does not exist, so the whole deny list protects nothing. Measured on Claude
+ * Code 2.1.341 and again on 2.1.345, with glances' settings.json passed as
+ * `--settings`: as written, Read returned a file under `.venv-uv/`; written
+ * `Read(.venv-uv/**)`, the same Read was refused with "File is in a directory
+ * that is denied by your permission settings"; with no deny list, the read
+ * succeeded. On 2.1.345 the interactive startup screen shows no warning for
+ * it, while it does warn for `Bash(git * main)`.
+ *
+ * Reported on its own because the generic message — a tool name cannot contain
+ * a space — points at the wrong fix. The intended rule is plain to read off the
+ * entry, so the suggestion gives it.
+ */
+function colonFormRule(rule: PermissionRule): Diagnostic[] {
+  const match = rule.rule.trim().match(/^([A-Z][A-Za-z0-9_]*)\s*:\s*(\S.*)$/);
+  if (!match) return [];
+  const [, tool, specifier] = match;
+  const intended = `${tool}(${specifier})`;
+
+  return [
+    diagnostic({
+      code: "AGF506",
+      severity: "error",
+      message: `Permission rule ${rule.rule} matches nothing: write it ${intended}`,
+      explanation: [
+        `A rule names its tool and then puts the pattern in parentheses. Written with a colon, the whole`,
+        `entry is read as the name of a tool, and no tool is called ${JSON.stringify(rule.rule)}.`,
+        "",
+        rule.effect === "allow"
+          ? "Nothing is approved by this entry, so the commands it was meant to allow still prompt."
+          : `Nothing is ${rule.effect === "ask" ? "gated" : "denied"} by this entry, and Claude Code does not warn about it: measured on Claude Code 2.1.345, a deny rule written \`Read: .venv-uv/**\` let Read open a file under .venv-uv/, and \`Read(.venv-uv/**)\` refused it.`,
+        `\nPermission rule syntax:\n  https://code.claude.com/docs/en/permissions`,
+      ].join("\n"),
+      suggestion: `Write it as ${intended}.`,
+      location: locationOf(rule),
+      data: { rule: rule.rule, effect: rule.effect, problem: "colon-form", intended },
+    }),
+  ];
+}
+
+/**
  * AGF506 for a tool name that no tool can have.
  *
  * Documented: a tool label can differ from its canonical name — "the tool
@@ -883,6 +927,9 @@ function impossibleToolName(rule: PermissionRule): Diagnostic[] {
   const { tool } = parsePermissionRule(rule.rule);
   if (!/\s/.test(tool.trim())) return [];
 
+  const colonForm = colonFormRule(rule);
+  if (colonForm.length) return colonForm;
+
   const looksLikeComment = /^(?:\/\/|#|\/\*)/.test(tool.trim());
 
   return [
@@ -899,7 +946,7 @@ function impossibleToolName(rule: PermissionRule): Diagnostic[] {
         "",
         rule.effect === "allow"
           ? "Nothing is approved by this entry."
-          : `Nothing is ${rule.effect === "ask" ? "gated" : "denied"} by this entry, and Claude Code warns about it at startup.`,
+          : `Nothing is ${rule.effect === "ask" ? "gated" : "denied"} by this entry.`,
         `\nTool names:\n  https://code.claude.com/docs/en/tools-reference`,
       ].join("\n"),
       suggestion: looksLikeComment

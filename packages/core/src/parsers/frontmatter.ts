@@ -249,7 +249,23 @@ export function parseAgentFrontmatter(file: string, text: string): ParsedFrontma
   if (!strict.diagnostics.length || unclosed) return strict;
 
   const lenient = parseCursorFrontmatter(file, text);
-  return { ...lenient, diagnostics: [] };
+  return { ...lenient, data: unquoted(lenient.data), diagnostics: [] };
+}
+
+// The lenient reading keeps quotes because Cursor matches the literal text.
+// Other agents read these files as YAML, where `"a/**"` means `a/**`.
+// OpenMetadata's `.claude/rules/frontend-styling.md` fails strict YAML on its
+// description (`Tailwind tw: prefix`), and with the quotes kept its
+// `paths: "openmetadata-ui/src/main/resources/ui/**/*.{ts,tsx,less,css}"`
+// was reported as matching nothing.
+function unquoted(data: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!data) return data;
+  const result: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(data)) {
+    const quoted = typeof value === "string" ? value.match(/^(["'])(.*)\1$/) : null;
+    result[key] = quoted ? quoted[2] : value;
+  }
+  return result;
 }
 
 export function stringField(data: Record<string, unknown> | undefined, key: string): string | undefined {

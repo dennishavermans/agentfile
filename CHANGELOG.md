@@ -11,6 +11,46 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Precision pass over 94 prominent repositories with agent configuration and
+  259 more `settings.json` files from a scan of 4,100. Each change below is a
+  finding that was checked by hand and found wrong; the before-and-after diff
+  over both sets contains only these changes.
+  - AGF004 no longer reports an instruction import or a skill link that the
+    repository's `.gitignore` excludes (anki's `@.claude/user.md`, ansible's
+    `@CLAUDE.local.md`, langflow's `@.claude/CLAUDE.md`), an extensionless
+    import that is prose (superset's `@superset-ui/core/components`), a link
+    whose target is a template (`[#NNNNN](...)`, `(…/x.md)`, `[run](URL)`,
+    `($SKILLBASE/x.md)`), or a link the sentence marks as optional ("the
+    `github-attachments` skill when you have it"). `%20` in a link is decoded,
+    and the line reported is the line in the file, counting the frontmatter.
+  - AGF004 reads a `./` link from the repository root as well as from the
+    skill's folder. Measured on Claude Code 2.1.345 with Haiku 5.5 and Sonnet
+    5.5: the agent read the root file in 4 of 4 runs when only the root had
+    one, and in 4 of 4 runs when both did. An import in a symlinked
+    instruction file (ray's `.claude/CLAUDE.md -> ../AGENTS.md`) is also
+    looked up beside the file the link points at.
+  - AGF004 no longer reads a leading `NAME=value` as a hook's script (onyx,
+    dlt, steampipe), nor reports a program under `node_modules/` or `.venv/`;
+    for an interpreter there, it checks the script it runs.
+  - AGF303 no longer reports a pattern for generated code the repository's
+    `.gitignore` excludes, read from the root `.gitignore` and nested ones and
+    checked against `git check-ignore` on 510,783 paths with no false
+    "ignored" (OpenMetadata, cypress), a pattern inside a directory the scan
+    skips when the file is on disk (ccxt's `build/check-ai-docs.ts`), or a
+    nested or slash-free glob that matches under one of the readings no tool
+    documents (mastra, ray, vscode, label-studio). `.cursor/rules/<name>/RULE.md`
+    is not reported until that layout is measured. A quoted `paths` value in a
+    `.claude/rules` file whose frontmatter is not strict YAML is unquoted
+    (OpenMetadata).
+  - AGF501 no longer reports `eval` outside command position (lobehub's
+    `agent-browser … eval`, `printf '… eval …'`) or getopt's `eval set --`, nor
+    a credential whose value names itself a placeholder (`test-codacy-secret`,
+    `regression-secret-$$`, `AKIAIOSFODNN7EXAMPLE`, `never-project-me`).
+  - AGF505 no longer reports a byte order mark at the start of a file (opik).
+  - AGF101 compares skill names within one scope, so a nested skills directory
+    (fleet's `fleetctl new` template, vscode's Copilot extension) no longer
+    collides with the root.
+
 - AGF105 reported bundled files as mentioned by nothing when the skill does
   point at them, because it searched only the description and the body of
   `SKILL.md`. It now follows the skill the way an agent reads it: from the
@@ -36,6 +76,25 @@ Versioning follows [Semantic Versioning](https://semver.org/).
   one, on `claude-api`, whose 10 pages each sit at least two links from
   SKILL.md. `scripts/verify-findings.mjs` checks the chain form independently
   and confirms it.
+
+### Added
+
+- AGF303 reports a Markdown file placed directly in `.claude/skills/`, which
+  Claude Code never loads: it reads a skill only from
+  `.claude/skills/<name>/SKILL.md`. Measured on Claude Code 2.1.345 from the
+  skill list at session start: a folder skill loaded, while a loose `.md` with
+  name and description frontmatter, a plain one, and a bare
+  `.claude/skills/SKILL.md` did not. glances keeps 17 skills this way. READMEs,
+  `AGENTS.md`, `CLAUDE.md` and pages a loaded skill points at are left alone.
+
+### Changed
+
+- AGF506 names the intended rule for one written `Tool: pattern`: glances's
+  `"Read: .venv-uv/**"` is now "matches nothing: write it Read(.venv-uv/**)".
+  Measured on Claude Code 2.1.341 and 2.1.345: as written, Read opened a file
+  under `.venv-uv/`; as `Read(.venv-uv/**)`, it was refused. The generic
+  message no longer says Claude Code warns about such a rule at startup: on
+  2.1.345 it does not.
 
 ## [2.9.2] — 2026-12-08
 

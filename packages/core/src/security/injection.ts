@@ -158,7 +158,12 @@ function invisibleCharacters(source: TextSource): Diagnostic[] {
 
   for (let offset = 0; offset < lines.length; offset++) {
     // An emoji sequence renders its joiners; only what remains is invisible.
-    const line = lines[offset].replace(EMOJI_ZWJ_SEQUENCE, "");
+    let line = lines[offset].replace(EMOJI_ZWJ_SEQUENCE, "");
+    // U+FEFF as the very first character of a file is a byte order mark that
+    // editors on Windows write, not hidden text: comet-ml/opik's
+    // copilot-instructions.md starts with one and was reported for it. The
+    // same character anywhere else is still reported.
+    if (offset === 0 && source.startLine === 1) line = line.replace(/^\uFEFF/, "");
     if (!INVISIBLE_PATTERN.test(line)) continue;
 
     const names = INVISIBLE_CHARACTERS.filter((entry) => line.includes(String.fromCodePoint(entry.code))).map(
