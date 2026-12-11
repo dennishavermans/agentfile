@@ -125,13 +125,39 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           TAG: ${{ needs.verify.outputs.prerelease == 'true' && 'next' || 'latest' }}
+          VERSION: ${{ needs.verify.outputs.version }}
         run: |
           set -euo pipefail
+          published() {
+            [ "$(npm view "@agentfile/$1@$VERSION" version 2>/dev/null)" = "$VERSION" ]
+          }
           # Order matters: each package's dependency must exist on the registry
           # before the package that depends on it is installable.
+          #
+          # Resumable, because a run can stop halfway: on 2.10.0 the transparency
+          # log behind provenance returned 500s (TLOG_CREATE_ENTRY_ERROR, during
+          # a Sigstore incident), core went out and cli did not. A failed upload
+          # publishes nothing, so the same package is tried again; one that is
+          # already on the registry is skipped rather than failing the rerun.
           for package in core cli agentfile; do
-            echo "::group::publish @agentfile/$package under --tag $TAG"
-            npm publish --workspace "packages/$package" --provenance --access public --tag "$TAG"
+            echo "::group::publish @agentfile/$package@$VERSION under --tag $TAG"
+            if published "$package"; then
+              echo "@agentfile/$package@$VERSION is already on the registry"
+            else
+              for attempt in 1 2 3; do
+                if npm publish --workspace "packages/$package" --provenance --access public --tag "$TAG"; then
+                  break
+                fi
+                if [ "$attempt" = 3 ]; then
+                  echo "::error::@agentfile/$package failed to publish three times"
+                  exit 1
+                fi
+                sleep 60
+                if published "$package"; then
+                  break
+                fi
+              done
+            fi
             echo "::endgroup::"
           done
 
