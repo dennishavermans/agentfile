@@ -51,10 +51,10 @@
     "enquirer": "^2.4.1"
   },
   "devDependencies": {
-    "@types/node": "^22.19.0",
-    "tsx": "^4.23.12",
+    "@types/node": "^22.20.8",
+    "tsx": "^4.23.16",
     "typescript": "^6.0.2",
-    "vitest": "^4.1.11"
+    "vitest": "^5.1.2"
   },
   "author": "Dennis Havermans"
 }
